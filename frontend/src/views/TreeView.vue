@@ -252,7 +252,7 @@ import { ArrowDown } from '@element-plus/icons-vue'
 import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
 import { memberKnown, lostContactText, NO_HEIR } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiMark } from '../utils/ruzhui'
+import { isRuzhui, ruzhuiMark, ruzhuiHangParents } from '../utils/ruzhui'
 import AccountPwDialog from '../components/AccountPwDialog.vue'
 import MemberEditDialog from '../components/MemberEditDialog.vue'
 import { detectCompoundSplit, confirmCompoundSurname } from '../utils/compoundSurname'
@@ -464,6 +464,7 @@ const nodes = computed(() => {
   const posOf = new Map()   // 成员 id → { self, bio }（bio = 独立的生父支副本，没有 = null）
   const holders = []        // 本人 + 各副本（都可能有子嗣：兄弟排序、连线都要遍历）
   const pending = []        // { node, fatherId, rel }，第二遍按位挂
+  const ruzhuiHang = ruzhuiHangParents(list) // 入赘/疑似入赘：挂岳父名下（见 utils/ruzhui）
   byId.forEach(node => {
     const bioId = lineageParentId(node) // 无生父时取生母（女性成员生女儿）
     const hang = adoptHangSlots(node, id => byId.has(id))
@@ -489,7 +490,10 @@ const nodes = computed(() => {
         else if (!hang.plan.primary && hasZu(node)) Object.assign(node, inFields(null), { _inMark: zuMark(node), _inColor: adoptMarks.color })
         node._outMark = node._outMark || ''
         if (s.roomId > 0) pos.rooms.set(s.roomId, node)
-        pending.push({ node, fatherId: s.fatherId, rel: s.rel, roomId: Number(node.lineage_adoption_id) || 0 })
+        // 入赘承岳父一门：无承嗣父时挂岳父下方（标入赘），子女照常挂本人
+        const rz = !hang.plan.primary && ruzhuiHang.get(Number(node.id))
+        if (rz) node._ruzhuiHang = true
+        pending.push({ node, fatherId: rz ? rz.fatherInLawId : s.fatherId, rel: s.rel, roomId: Number(node.lineage_adoption_id) || 0 })
       } else if (s.slot === 'bio') {
         // 生父支那份（同名同人副本 + 「出继」标记）；挂本线子嗣，不整支复制
         const cp = {

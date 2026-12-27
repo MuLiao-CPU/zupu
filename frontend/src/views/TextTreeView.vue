@@ -76,7 +76,7 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'v
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiMark } from '../utils/ruzhui'
+import { isRuzhui, ruzhuiMark, ruzhuiHangParents } from '../utils/ruzhui'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { lineageParentId } from '../utils/lineage'
 import { rankNum, compareSiblings } from '../utils/rank'
@@ -341,6 +341,7 @@ const layout = computed(() => {
   //   子嗣按 lineage_side 挂到父亲对应的那一份（生父线 → 生父支那份；嗣父线 → 本人那份 = 主嗣父位），
   //   每个子嗣只挂一份（见 utils/adoptInfo 的 adoptHangSlots / adoptHangTarget）。
   const ids = new Set(list.map(m => m.id))
+  const ruzhuiHang = ruzhuiHangParents(list) // 入赘/疑似入赘：挂岳父名下（见 utils/ruzhui）
   const items = []
   const posOf = new Map()   // 成员 id → { self: 条目id, bio: 独立生父支条目id 或 null }
   list.forEach(m => {
@@ -359,7 +360,9 @@ const layout = computed(() => {
           items.push({ ...base, father_id: s.fatherId, _rel: s.rel, _inHang: true, _adoptColor: plan.primary.color, _adoptKey: plan.primary.key, _adoptDots: marks.dots })
         } else {
           // 仍在生父下（或为根）：嗣父=生父本人（兼承本房）时由本人节点标「入继兼」
-          items.push({ ...base, _rel: s.rel, _adoptHome: !!plan.home, _adoptColor: plan.home ? plan.home.color : marks.color, _adoptKey: plan.home ? plan.home.key : marks.primaryKey, _adoptDots: marks.dots })
+          // 入赘承岳父一门：挂岳父下方并标入赘，子女照常挂本人
+          const rz = ruzhuiHang.get(Number(m.id))
+          items.push({ ...base, ...(rz ? { father_id: rz.fatherInLawId, _ruzhuiHang: true } : {}), _rel: s.rel, _adoptHome: !!plan.home, _adoptColor: plan.home ? plan.home.color : marks.color, _adoptKey: plan.home ? plan.home.key : marks.primaryKey, _adoptDots: marks.dots })
         }
         if (s.roomId > 0) pos.rooms.set(s.roomId, m.id)
       } else if (s.slot === 'bio') {

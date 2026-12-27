@@ -175,7 +175,7 @@ import { spouseMaritalMark } from '../utils/spouseStatus'
 import { lineageParentId } from '../utils/lineage'
 import { rankNum, birthKey, compareSiblings } from '../utils/rank'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
-import { isRuzhui } from '../utils/ruzhui'
+import { isRuzhui, ruzhuiHangParents } from '../utils/ruzhui'
 import { genderText } from '../utils/gender'
 import { exportHighResPng, exportVectorSvg, exportPrintPDF, exportInfiniteCanvasPdf, infiniteCanvasPdfMessage } from '../utils/treeExport'
 import PrintExportDialog from '../components/PrintExportDialog.vue'
@@ -433,6 +433,7 @@ const layout = computed(() => {
   //   子嗣按 lineage_side 挂到父亲对应的那一份（生父线 → 生父支那份；嗣父线 → 本人那份 = 主嗣父位），
   //   每个子嗣只挂一份（见 utils/adoptInfo 的 adoptHangSlots / adoptHangTarget）。
   const ids = new Set(base.map(m => m.id))
+  const ruzhuiHang = ruzhuiHangParents(base) // 入赘/疑似入赘：挂岳父名下（见 utils/ruzhui）
   const list = []
   const posOf = new Map()   // 成员 id → { self: 节点id, bio: 独立生父支节点id 或 null }
   base.forEach(m => {
@@ -453,7 +454,9 @@ const layout = computed(() => {
         } else if (hasZu(m)) {
           list.push({ ...m, _rel: s.rel, _inMark: zuMark(m), _inColor: marks.color, _adoptDots: marks.dots, _adoptZu: true })
         } else {
-          list.push({ ...m, _rel: s.rel })
+          // 入赘承岳父一门：挂岳父下方并标入赘，子女照常挂本人
+          const rz = ruzhuiHang.get(Number(m.id))
+          list.push(rz ? { ...m, father_id: rz.fatherInLawId, _ruzhuiHang: true, _rel: s.rel } : { ...m, _rel: s.rel })
         }
         if (s.roomId > 0) pos.rooms.set(s.roomId, m.id)
       } else if (s.slot === 'bio') {

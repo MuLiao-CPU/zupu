@@ -14,6 +14,8 @@ const RUZHU_CLAN_TYPES = new Set([
 
 export function isRuzhui(m) {
   if (!m) return false
+  // 树图挂岳父时给节点打的标记（疑似入赘未标 clan_type 也要显示「入赘」）
+  if (m._ruzhuiHang) return true
   const ct = String(m.clan_type || '').trim()
   if (!ct) return false
   if (RUZHU_CLAN_TYPES.has(ct)) return true
@@ -170,4 +172,33 @@ export function ruzhuiText(m, members, opts = {}) {
 export function ruzhuiMark(m, opts = {}) {
   if (!isRuzhui(m)) return ''
   return opts.trad ? '入贅' : '入赘'
+}
+
+// ===== 入赘挂岳父（树图挂载） =====
+//
+// 入赘承岳父一门：树图里女婿挂到岳父（妻子生父）下方并标「入赘」，
+// 子女照常挂女婿，外孙一支就此连上，不再是独立根/断点。
+// 口径：男 + 无本谱生父 + 未被过继 + 妻可由子女 mother_id 推断为本谱女性
+//      +（已标入赘 或 疑似入赘）+ 岳父在本谱。
+// 返回 Map：女婿 id → { wifeId, fatherInLawId, suspect }（suspect=未标入赘靠推断）。
+// 只影响树图挂载，不改数据；妻子/岳父不在当前可见列表时不挂（调用方按可见集过滤）。
+export function ruzhuiHangParents(members) {
+  const list = Array.isArray(members) ? members : []
+  const byId = new Map()
+  for (const x of list) byId.set(Number(x && x.id), x)
+  const out = new Map()
+  for (const m of list) {
+    if (!m || Number(m.gender) !== 1) continue
+    if (Number(m.father_id) || 0) continue
+    if (hasAdoptFather(m)) continue
+    const marked = isRuzhui(m)
+    const wifeId = childrenMotherId(m, list)
+    if (!wifeId) continue
+    // 未标入赘时 childrenMotherId 命中即疑似入赘口径（男/无生父/未过继已在上面筛过）
+    const wife = byId.get(wifeId)
+    const fatherInLawId = Number(wife && wife.father_id) || 0
+    if (!fatherInLawId || fatherInLawId === Number(m.id) || !byId.has(fatherInLawId)) continue
+    out.set(Number(m.id), { wifeId, fatherInLawId, suspect: !marked })
+  }
+  return out
 }
