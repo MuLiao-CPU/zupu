@@ -1,29 +1,36 @@
 <template>
   <div class="lineage-filter">
-    <div class="lf-block" :class="{ active: genFrom || genTo }">
+    <div class="lf-block" :class="{ active: appliedGen }">
       <div class="lf-title">① 世代范围</div>
       <div class="lf-row">
-      <el-input-number v-model="genFrom" size="small" :min="1" :controls="false" placeholder="起世" style="width:72px" />
+      <el-select v-model="genFrom" size="small" clearable placeholder="起世（不限）" style="width:118px">
+        <el-option v-for="o in genOptions" :key="o.value" :label="o.label" :value="o.value" />
+      </el-select>
       <span class="lf-sep">—</span>
-      <el-input-number v-model="genTo" size="small" :min="1" :controls="false" placeholder="止世" style="width:72px" />
-      <span class="lf-sep">世（留空不限）</span>
+      <el-select v-model="genTo" size="small" clearable placeholder="止世（不限）" style="width:118px">
+        <el-option v-for="o in genOptions" :key="o.value" :label="o.label" :value="o.value" />
+      </el-select>
+      <el-button size="small" :type="genDirty ? 'primary' : 'default'" @click="confirmGen">确认</el-button>
+      <el-button size="small" plain @click="clearGen">清除</el-button>
       <span v-if="visibleCount !== null" class="lf-count">当前显示 {{ visibleCount }} 人</span>
       <el-button size="small" type="danger" plain @click="clearAll">清除全部筛选</el-button>
     </div></div>
-    <div class="lf-block" :class="{ active: focusId }">
+    <div class="lf-block" :class="{ active: appliedNeighborhood }">
       <div class="lf-title">② 选人 · 前后辈 · 上行线</div>
       <div class="lf-row">
       <el-select v-model="focusId" size="small" filterable clearable placeholder="输入姓名搜索选人" style="width:280px;max-width:70vw">
         <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
       </el-select>
       <span class="lf-sep">上行线自动变红；前后辈 上</span>
-      <el-input-number v-model="up" size="small" :min="0" :max="50" :controls="false" style="width:52px" />
+      <el-input-number v-model="up" size="small" :min="0" :max="50" controls-position="right" style="width:84px" />
       <span class="lf-sep">辈 下</span>
-      <el-input-number v-model="down" size="small" :min="0" :max="50" :controls="false" style="width:52px" />
+      <el-input-number v-model="down" size="small" :min="0" :max="50" controls-position="right" style="width:84px" />
       <span class="lf-sep">辈</span>
-      <el-checkbox v-model="onlyNeighborhood" size="small" :disabled="!focusId">只显示前后辈</el-checkbox>
+      <el-button size="small" :type="neighborhoodDirty ? 'primary' : 'default'" :disabled="!focusId" @click="confirmNeighborhood">确认</el-button>
+      <el-button size="small" plain @click="clearNeighborhood">清除</el-button>
+      <span v-if="appliedNeighborhood" class="lf-applied">已生效：只显示前后辈 {{ neighborhoodCount }} 人</span>
     </div></div>
-    <div class="lf-block" :class="{ active: personA && personB }">
+    <div class="lf-block" :class="{ active: appliedRelation }">
       <div class="lf-title">③ 两人关系（称谓）</div>
       <div class="lf-row">
       <el-select v-model="personA" size="small" filterable clearable placeholder="甲：输入姓名" style="width:250px;max-width:60vw">
@@ -32,17 +39,21 @@
       <el-select v-model="personB" size="small" filterable clearable placeholder="乙：输入姓名" style="width:250px;max-width:60vw">
         <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
       </el-select>
-      <el-checkbox v-model="onlyRelationPath" size="small" :disabled="!personA || !personB">只显示关系路径</el-checkbox>
+      <el-button size="small" :type="relationDirty ? 'primary' : 'default'" :disabled="!personA || !personB" @click="confirmRelation">确认</el-button>
+      <el-button size="small" plain @click="clearRelation">清除</el-button>
+      <span v-if="appliedRelation" class="lf-applied">已生效：只显示关系路径 {{ relationPathCount }} 人</span>
       <span v-if="relation" class="lf-relation">{{ relation }}</span>
     </div></div>
     <div class="lf-block" :class="{ active: kinMode }">
       <div class="lf-title">④ 五服 / 九族</div>
       <div class="lf-row">
-      <el-button size="small" :type="kinMode === 'wufu' ? 'primary' : 'default'" :disabled="!focusId" @click="toggleKin('wufu')">五服{{ kinMode === 'wufu' ? ' ✓' : '' }}</el-button>
-      <el-button size="small" :type="kinMode === 'jiuzu' ? 'success' : 'default'" :disabled="!focusId" @click="toggleKin('jiuzu')">九族{{ kinMode === 'jiuzu' ? ' ✓' : '' }}</el-button>
-      <el-checkbox v-model="onlyKin" size="small" :disabled="!kinMode">只显示{{ kinMode === 'jiuzu' ? '九族' : '五服' }}内</el-checkbox>
-      <span v-if="!focusId" class="lf-sep">先在上面选人，再点五服/九族</span>
-      <span v-else-if="kinMode" :class="kinMode === 'jiuzu' ? 'lf-jiuzu' : 'lf-wufu'">{{ kinMode === 'jiuzu' ? '九族' : '五服' }}内共 {{ kinCount }} 人（已加背景色）</span>
+      <el-select v-model="kinFocusId" size="small" filterable clearable placeholder="输入姓名搜索选人" style="width:280px;max-width:70vw">
+        <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
+      </el-select>
+      <el-button size="small" :type="kinMode === 'wufu' ? 'primary' : 'default'" :disabled="!kinFocusId" @click="toggleKin('wufu')">五服{{ kinMode === 'wufu' ? ' ✓' : '' }}</el-button>
+      <el-button size="small" :type="kinMode === 'jiuzu' ? 'success' : 'default'" :disabled="!kinFocusId" @click="toggleKin('jiuzu')">九族{{ kinMode === 'jiuzu' ? ' ✓' : '' }}</el-button>
+      <span v-if="!kinFocusId" class="lf-sep">先选人，再点五服/九族</span>
+      <span v-else-if="kinMode" :class="kinMode === 'jiuzu' ? 'lf-jiuzu' : 'lf-wufu'">{{ kinMode === 'jiuzu' ? '九族' : '五服' }}内共 {{ kinCount }} 人（只显示范围内+本人，已加背景色；再按一次取消）</span>
     </div></div>
   </div>
 </template>
@@ -50,8 +61,9 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import {
-  buildParentMap, buildChildrenMap, generationRangeIds, ancestorChain,
-  neighborhoodIds, relationPathIds, relationText, intersectIdSets, memberOptionLabels, wufuSet, jiuzuSet
+  buildParentMap, buildChildrenMap, generationRangeIds, generationOptions, normalizeGenerationRange,
+  ancestorChain, neighborhoodIds, relationPathIds, relationText, intersectIdSets, memberOptionLabels,
+  wufuSet, jiuzuSet, toggleKinMode, kinVisibleIds
 } from '../utils/lineageFilter'
 
 const props = defineProps({
@@ -60,18 +72,76 @@ const props = defineProps({
 })
 const emit = defineEmits(['change'])
 
+// 各块 draft（当前选择）与 applied（已生效快照）分离：点「确认」才把 draft 快照为 applied，
+// 之后改选择不影响已生效范围；「清除」只清本块 draft+applied。各块互不串扰，
+// visibleIds 仍是各已生效块的交集。五服/九族无确认步，按钮互斥切换即生效/取消。
+
+// ① 世代范围：下拉选实际世代，确认才生效
 const genFrom = ref(null)
 const genTo = ref(null)
+const appliedGen = ref(null) // { from, to }（任一可为 null=该端不限）| null=本块不过滤
+const genOptions = computed(() => generationOptions(props.members))
+const genDirty = computed(() => {
+  const draft = normalizeGenerationRange(genFrom.value, genTo.value)
+  if (!appliedGen.value) return draft.from !== null || draft.to !== null
+  return draft.from !== appliedGen.value.from || draft.to !== appliedGen.value.to
+})
+function confirmGen() {
+  const range = normalizeGenerationRange(genFrom.value, genTo.value) // 起>止自动交换纠正
+  genFrom.value = range.from
+  genTo.value = range.to
+  appliedGen.value = (range.from === null && range.to === null) ? null : range
+}
+function clearGen() {
+  genFrom.value = null
+  genTo.value = null
+  appliedGen.value = null
+}
+
+// ② 选人 · 前后辈：上行线高亮随当前 focusId 即时变红；确认才只显示前后辈（快照）
 const focusId = ref(null)
 const up = ref(3)
 const down = ref(3)
-const onlyNeighborhood = ref(false)
-const kinMode = ref('') // '' | 'wufu' 五服 | 'jiuzu' 九族（互斥切换）
-const onlyKin = ref(false)
-function toggleKin(mode) { kinMode.value = kinMode.value === mode ? '' : mode }
+const appliedNeighborhood = ref(null) // { focusId, up, down } | null
+const neighborhoodDirty = computed(() => {
+  if (!focusId.value) return false
+  const a = appliedNeighborhood.value
+  return !a || a.focusId !== focusId.value || a.up !== up.value || a.down !== down.value
+})
+function confirmNeighborhood() {
+  if (!focusId.value) return
+  appliedNeighborhood.value = { focusId: focusId.value, up: up.value, down: down.value }
+}
+function clearNeighborhood() {
+  focusId.value = null
+  appliedNeighborhood.value = null
+}
+
+// ③ 两人关系：称谓/关系文字即时显示；确认才只显示关系路径（快照甲乙）
 const personA = ref(null)
 const personB = ref(null)
-const onlyRelationPath = ref(false)
+const appliedRelation = ref(null) // { a, b } | null
+const relationDirty = computed(() => {
+  if (!personA.value || !personB.value) return false
+  const a = appliedRelation.value
+  return !a || a.a !== personA.value || a.b !== personB.value
+})
+function confirmRelation() {
+  if (!personA.value || !personB.value) return
+  appliedRelation.value = { a: personA.value, b: personB.value }
+}
+function clearRelation() {
+  personA.value = null
+  personB.value = null
+  appliedRelation.value = null
+}
+
+// ④ 五服 / 九族：本块自带选人，不再依赖 ②；两按钮互斥切换，按哪个只显示哪个
+const kinFocusId = ref(null)
+const kinMode = ref('') // '' | 'wufu' 五服 | 'jiuzu' 九族
+function toggleKin(mode) { kinMode.value = toggleKinMode(kinMode.value, mode) }
+// 清掉选人即取消五服/九族筛选（按钮随即禁用，避免已生效范围无从取消）
+watch(kinFocusId, (id) => { if (!id) kinMode.value = '' })
 
 // 同名提示以关系名称为主（父：某某 · 子：某某），世代只作无关系时的回退
 const options = computed(() => memberOptionLabels(props.members))
@@ -84,32 +154,42 @@ const relation = computed(() => {
   return relationText(props.members, parentMap.value, personA.value, personB.value)
 })
 
-const wufuIds = computed(() => (kinMode.value === 'wufu' && focusId.value)
-  ? wufuSet(parentMap.value, childrenMap.value, focusId.value, props.members) : new Set())
-const jiuzuIds = computed(() => (kinMode.value === 'jiuzu' && focusId.value)
-  ? jiuzuSet(parentMap.value, childrenMap.value, focusId.value, props.members) : new Set())
+const wufuIds = computed(() => (kinMode.value === 'wufu' && kinFocusId.value)
+  ? wufuSet(parentMap.value, childrenMap.value, kinFocusId.value, props.members) : new Set())
+const jiuzuIds = computed(() => (kinMode.value === 'jiuzu' && kinFocusId.value)
+  ? jiuzuSet(parentMap.value, childrenMap.value, kinFocusId.value, props.members) : new Set())
 const kinCount = computed(() => kinMode.value === 'jiuzu' ? jiuzuIds.value.size : wufuIds.value.size)
+
+// 已生效块各自的可见集（null=本块不过滤）
+const neighborhoodSet = computed(() => appliedNeighborhood.value
+  ? neighborhoodIds(parentMap.value, childrenMap.value,
+      appliedNeighborhood.value.focusId, appliedNeighborhood.value.up, appliedNeighborhood.value.down, props.members)
+  : null)
+const neighborhoodCount = computed(() => neighborhoodSet.value ? neighborhoodSet.value.size : 0)
+const relationSet = computed(() => {
+  if (!appliedRelation.value) return null
+  const { a, b } = appliedRelation.value
+  return relationPathIds(props.members, parentMap.value, a, b) || new Set([Number(a), Number(b)])
+})
+const relationPathCount = computed(() => relationSet.value ? relationSet.value.size : 0)
 
 const state = computed(() => {
   const sets = []
-  sets.push(generationRangeIds(props.members, genFrom.value, genTo.value))
-  if (focusId.value && onlyNeighborhood.value) {
-    sets.push(neighborhoodIds(parentMap.value, childrenMap.value, focusId.value, up.value, down.value, props.members))
-  }
-  let relationPath = null
-  if (personA.value && personB.value) {
-    // 赘婿与妻族人路径经妻子，其余到共祖
-    relationPath = relationPathIds(props.members, parentMap.value, personA.value, personB.value)
-    if (onlyRelationPath.value) sets.push(relationPath || new Set([Number(personA.value), Number(personB.value)]))
-  }
-  if (kinMode.value && focusId.value && onlyKin.value) {
-    const kin = kinMode.value === 'jiuzu' ? jiuzuIds.value : wufuIds.value
-    sets.push(new Set([...kin, Number(focusId.value)]))
+  if (appliedGen.value) sets.push(generationRangeIds(props.members, appliedGen.value.from, appliedGen.value.to))
+  if (neighborhoodSet.value) sets.push(neighborhoodSet.value)
+  if (relationSet.value) sets.push(relationSet.value)
+  if (kinMode.value && kinFocusId.value) {
+    sets.push(kinVisibleIds(kinMode.value === 'jiuzu' ? jiuzuIds.value : wufuIds.value, kinFocusId.value))
   }
   const visibleIds = intersectIdSets(sets)
   const highlightIds = new Set()
+  // 上行线随 ② 当前选人即时变红（与已生效前后辈快照无关）
   if (focusId.value) ancestorChain(parentMap.value, focusId.value).forEach(id => highlightIds.add(id))
-  if (relationPath) relationPath.forEach(id => highlightIds.add(id))
+  // 关系路径高亮随 ③ 当前甲乙即时变（与已生效路径快照无关）
+  if (personA.value && personB.value) {
+    const path = relationPathIds(props.members, parentMap.value, personA.value, personB.value)
+    if (path) path.forEach(id => highlightIds.add(id))
+  }
   return { visibleIds, highlightIds, wufuIds: wufuIds.value, jiuzuIds: jiuzuIds.value, relationText: relation.value }
 })
 
@@ -118,15 +198,11 @@ const visibleCount = computed(() => state.value.visibleIds ? state.value.visible
 watch(state, (s) => emit('change', s), { immediate: true })
 
 function clearAll() {
-  genFrom.value = null
-  genTo.value = null
-  focusId.value = null
-  onlyNeighborhood.value = false
+  clearGen()
+  clearNeighborhood()
+  clearRelation()
+  kinFocusId.value = null
   kinMode.value = ''
-  onlyKin.value = false
-  personA.value = null
-  personB.value = null
-  onlyRelationPath.value = false
 }
 </script>
 
@@ -140,6 +216,7 @@ function clearAll() {
 .lf-sep { color: #999; font-size: 12px; }
 .lf-relation { color: #8c2b1e; font-weight: 600; }
 .lf-count { color: #b35c00; font-weight: 600; font-size: 12px; }
+.lf-applied { color: #c0392b; font-weight: 600; font-size: 12px; }
 .lf-wufu { color: #b35c00; font-weight: 600; }
 .lf-jiuzu { color: #1e7d4f; font-weight: 600; }
 </style>

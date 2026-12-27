@@ -7,6 +7,7 @@
         <el-option v-for="b in flatBranchOptions" :key="b.id" :label="b.label" :value="b.id" />
       </el-select>
       <el-checkbox v-model="branchCtx.includeChildren">含下级</el-checkbox>
+      <el-button :type="onlyDeceased ? 'primary' : ''" @click="onlyDeceased = !onlyDeceased">已故（已逝）</el-button>
       <el-button type="primary" @click="load">查询</el-button>
       <el-button v-if="canRollback()" @click="openExport">导出</el-button>
       <el-button v-if="canRollback()" @click="importVisible = true">导入</el-button>
@@ -99,7 +100,7 @@
         <el-form-item label="导出范围">
           <el-radio-group v-model="exportForm.scope" class="export-scope">
             <el-radio value="branch">当前房支：{{ currentBranchLabel }}</el-radio>
-            <el-radio value="filter">当前筛选（房支 + 关键词「{{ kw || '无' }}」）</el-radio>
+            <el-radio value="filter">当前筛选（房支 + 关键词「{{ kw || '无' }}」{{ onlyDeceased ? '，导出不含「已故」筛选' : '' }}）</el-radio>
             <el-radio value="all">全部成员（不受房支限制）</el-radio>
           </el-radio-group>
         </el-form-item>
@@ -148,6 +149,7 @@ import MemberEditDialog from '../components/MemberEditDialog.vue'
 import { branchCtx, branchParams, setCurrent, loadBranches, buildFlatOptions } from '../utils/branchContext'
 import { normalizeMemberGeneration } from '../utils/memberGeneration'
 import { isRuzhui, ruzhuiSuspectIds } from '../utils/ruzhui'
+import { isDeceased } from '../utils/deceased'
 
 const router = useRouter()
 const members = ref([])
@@ -158,13 +160,19 @@ const allowForeignSurname = ref(false)
 const compoundSurnames = ref([])
 const branches = ref([])
 const flatBranchOptions = computed(() => buildFlatOptions())
+// 「已故（已逝）」快捷筛选：一键只看已故，再按取消；与关键词叠加
+const onlyDeceased = ref(false)
 // 关键词过滤（姓名/字/号/字辈/籍贯/现居地/曾用名）；「当前筛选」导出用的就是这份结果
+// （导出接口只认关键词，「已故」筛选不进导出，见 exportCount 说明）
 const shownMembers = computed(() => {
   const q = (kw.value || '').trim()
-  if (!q) return members.value
-  return members.value.filter(m => [
-    m.name, m.zi, m.hao, m.generation_word, m.native_place, m.current_place, m.former_name
-  ].some(v => String(v || '').includes(q)))
+  return members.value.filter(m => {
+    if (onlyDeceased.value && !isDeceased(m)) return false
+    if (!q) return true
+    return [
+      m.name, m.zi, m.hao, m.generation_word, m.native_place, m.current_place, m.former_name
+    ].some(v => String(v || '').includes(q))
+  })
 })
 // 疑似入赘（赘婿）未标入赘：男 + 无生父 + 子女母亲为本谱女性 + clan_type 未标入赘（见 utils/ruzhui.js）
 const ruzhuiSuspectSet = computed(() => ruzhuiSuspectIds(members.value))
@@ -718,7 +726,15 @@ const currentBranchLabel = computed(() => {
 })
 const exportCount = computed(() => {
   if (exportForm.scope === 'all') return members.value.length
-  if (exportForm.scope === 'filter') return shownMembers.value.length
+  if (exportForm.scope === 'filter') {
+    if (!onlyDeceased.value) return shownMembers.value.length
+    // 导出接口只认房支+关键词，「已故」快捷筛选不进导出：计数按导出实际口径算
+    const q = (kw.value || '').trim()
+    if (!q) return members.value.length
+    return members.value.filter(m => [
+      m.name, m.zi, m.hao, m.generation_word, m.native_place, m.current_place, m.former_name
+    ].some(v => String(v || '').includes(q))).length
+  }
   return members.value.length
 })
 

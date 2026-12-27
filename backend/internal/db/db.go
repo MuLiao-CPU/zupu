@@ -130,6 +130,8 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE TABLE IF NOT EXISTS spouses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     member_id INT NOT NULL,
+    -- 本人若同时是族内成员（上门女婿/族内女儿等），指向其 members 记录；0=谱外配偶/未认定
+    linked_member_id INT DEFAULT 0,
     surname VARCHAR(16) DEFAULT '',
     given_name VARCHAR(64) DEFAULT '',
     name VARCHAR(64) NOT NULL,
@@ -640,6 +642,9 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		`ALTER TABLE spouses ADD COLUMN marital_status VARCHAR(16) DEFAULT ''`,
 		// 婚次（第 N 任）；老数据回填见 migrateSpouseOrder
 		`ALTER TABLE spouses ADD COLUMN sort_order INT DEFAULT 0`,
+		// 配偶本人若是族内成员，指向其 members 记录（上门女婿/族内女儿一人两记录的关联）；
+		// 老数据回填见下方 BackfillSpouseLinkedMembers
+		`ALTER TABLE spouses ADD COLUMN linked_member_id INT DEFAULT 0`,
 		`ALTER TABLE merit_steles ADD COLUMN border VARCHAR(16) DEFAULT 'none'`,
 		// 祠宇志 / 茔墓志：在既有 cemeteries（「祠堂与祖茔」共用表）上扩展，
 		// 不建平行主表；旧行 kind 留空（未分类，不猜），CultureView「祠墓」tab 仍照旧列出。
@@ -676,6 +681,13 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	// 把每个成员的配偶婚次统一重编 1..N；只修正与名分规则冲突的旧编号
 	// （例如旧版允许继配排第 1 任、正配排第 2 任 → 正配回到第 1）。
 	normalizeSpouseOrder(database)
+
+	// 配偶↔成员关联回填（幂等）：同一人既有配偶记录又有成员记录时
+	// （上门女婿/族内女儿，导入配偶列只建了姓名的配偶行），按「姓名一致 +
+	// 互为对方配偶记录或子女父母互证、唯一候选」回填 linked_member_id；
+	// 不唯一/无互证不动，防同名误合并。规则见 spouse_link.go。
+	database.Exec(`CREATE INDEX IF NOT EXISTS idx_spouses_linked ON spouses (linked_member_id)`)
+	BackfillSpouseLinkedMembers(database)
 
 	// 注意：曾经有过一次性迁移（settings.birth_calendar_migrated）把全库
 	// birth_calendar/death_calendar 的 ''/solar 统一改成 lunar；这会擅自改写属主的既有库，

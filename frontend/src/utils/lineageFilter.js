@@ -56,7 +56,8 @@ export function buildChildrenMap(parentMap) {
   return children
 }
 
-// 世代区间过滤：返回区间内成员 id 集合；from/to 任一为空返回 null（不过滤）
+// 世代区间过滤：返回区间内成员 id 集合；from/to 皆空返回 null（不过滤）；
+// 无世代（generation 非正数）的成员不落在任何区间内
 export function generationRangeIds(members, from, to) {
   const f = Number(from) || 0
   const t = Number(to) || 0
@@ -66,9 +67,41 @@ export function generationRangeIds(members, from, to) {
   const out = new Set()
   for (const m of members || []) {
     const g = Number(m && m.generation)
-    if (Number.isFinite(g) && g >= lo && g <= hi) out.add(Number(m.id))
+    if (m && g > 0 && g >= lo && g <= hi) out.add(Number(m.id))
   }
   return out
+}
+
+// 世代下拉选项：数据里实际出现的世代去重升序，label「第X世」；
+// 无世代/世代非正数的成员不产生选项。返回 [{ value, label }]
+export function generationOptions(members) {
+  const gens = new Set()
+  for (const m of members || []) {
+    const g = Number(m && m.generation)
+    if (Number.isFinite(g) && g > 0) gens.add(g)
+  }
+  return [...gens].sort((a, b) => a - b).map(g => ({ value: g, label: `第${g}世` }))
+}
+
+// 归一世代区间（确认时用）：空/非正数视为不限（null）；起>止时交换纠正。
+// 返回 { from, to }，任一可为 null（该端不限），两者皆 null = 不过滤
+export function normalizeGenerationRange(from, to) {
+  let f = Number(from) > 0 ? Number(from) : null
+  let t = Number(to) > 0 ? Number(to) : null
+  if (f !== null && t !== null && f > t) [f, t] = [t, f]
+  return { from: f, to: t }
+}
+
+// 五服/九族互斥切换：再按当前模式取消（''），按另一个直接切换过去
+export function toggleKinMode(current, mode) {
+  return current === mode ? '' : mode
+}
+
+// 五服/九族可见集：范围内亲属 + 本人；没选人返回 null（不过滤）
+export function kinVisibleIds(kinSet, focusId) {
+  const id = Number(focusId) || 0
+  if (!id) return null
+  return new Set([...(kinSet || []), id])
 }
 
 // 上行链：[本人, 父, 祖父, …, 始祖]（防环）

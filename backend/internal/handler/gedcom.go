@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	dbpkg "familytree/internal/db"
 	"familytree/internal/gedcom"
 
 	"github.com/gin-gonic/gin"
@@ -203,6 +204,10 @@ func (h *GedcomHandler) Import(c *gin.Context) {
 			linked++
 		}
 	}
+
+	// 配偶↔成员源头关联：GEDCOM 导入建的配偶记录若本人也是族内成员，
+	// 互证成立则回填 linked_member_id（与成员导入/启动迁移同一规则）。
+	dbpkg.BackfillSpouseLinkedMembers(h.DB)
 
 	c.JSON(http.StatusOK, gin.H{
 		"ok":       true,

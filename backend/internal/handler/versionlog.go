@@ -81,12 +81,12 @@ func fetchSpouseRow(db *sql.DB, id int64) (*Spouse, error) {
 	var s Spouse
 	err := db.QueryRow(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
-		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0)
+		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(linked_member_id,0)
 		FROM spouses WHERE id = ?`, id).Scan(&s.ID, &s.MemberID, &s.Surname, &s.GivenName, &s.Name, &s.Type, &s.Family,
 		&s.BirthCalendar, &s.BirthGregorian, &s.BirthLunar, &s.BirthGanzhi, &s.BirthEra,
 		&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra,
 		&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
-		&s.MaritalStatus, &s.SortOrder)
+		&s.MaritalStatus, &s.SortOrder, &s.LinkedMemberID)
 	if err != nil {
 		return nil, err
 	}

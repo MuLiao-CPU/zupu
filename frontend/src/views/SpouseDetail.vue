@@ -2,6 +2,14 @@
   <div class="spouse-detail">
     <el-button @click="$router.back()" style="margin-bottom: 16px">← 返回</el-button>
 
+    <!-- 本人亦为族内成员（上门女婿/族内女儿一人两记录）：空字段已用成员记录补齐 -->
+    <el-alert v-if="spouse.linked_member_id" type="success" :closable="false" show-icon class="linked-alert">
+      <template #title>
+        <span>此人亦为族内成员{{ spouse.linked_member_name ? `：${spouse.linked_member_name}` : '' }}，本页空缺信息已按成员记录补齐显示。</span>
+        <el-button type="primary" size="small" style="margin-left: 12px" @click="goLinkedMember">查看成员资料</el-button>
+      </template>
+    </el-alert>
+
     <el-row :gutter="16">
       <!-- 左侧主体 -->
       <el-col :xs="24" :md="16">
@@ -126,6 +134,8 @@
 
     <!-- 编辑弹窗 -->
     <el-dialog v-model="editVisible" title="编辑配偶" width="500px">
+      <el-alert v-if="spouse.linked_member_id" type="info" :closable="false" show-icon style="margin-bottom: 12px"
+        title="此人亦为族内成员：详情页空缺信息由成员记录补齐显示，下方只编辑配偶记录本身；本人信息请到成员资料页修改。" />
       <el-form :model="editForm" label-width="80px">
         <el-row :gutter="12">
           <el-col :span="12"><el-form-item label="姓"><div class="hz-inline"><el-input v-model="editForm.surname" placeholder="配偶姓氏" /><el-button size="small" text type="primary" @click="openHanzi('surname')">生僻字</el-button></div></el-form-item></el-col>
@@ -405,6 +415,14 @@ const isVideo = (a) => a.category === '视频'
 const isAudio = (a) => a.category === '音频'
 const isPhoto = (a) => !isVideo(a) && !isAudio(a)
 const memberName = ref('')
+const memberGender = ref(0)
+// 配偶性别：关联成员时用成员记录性别；普通配偶按所属成员性别推断（原模板引用了未定义的 spouseGender，一直显示空白）
+const spouseGender = computed(() => {
+  if (spouse.gender) return genderText(spouse.gender)
+  if (memberGender.value === 1) return '女'
+  if (memberGender.value === 2) return '男'
+  return '—'
+})
 const editVisible = ref(false)
 const editForm = reactive({})
 // 该成员全部配偶（编辑弹窗里校验婚次：正配区块 / 继配区块 / 侧室区块；后端重排保证 1..N 无重复）
@@ -470,17 +488,23 @@ async function load() {
     try {
       const { data: m } = await api.get(`/members/${data.member_id}`)
       memberName.value = m.name || (m.surname || '') + (m.given_name || '')
+      memberGender.value = m.gender || 0
     } catch (e) { memberName.value = `ID:${data.member_id}` }
     // 加载该成员的全部配偶（编辑婚次时按名分区块校验：正配→继配→侧室）
     try {
       const { data: sps } = await api.get(`/members/${data.member_id}/spouses`)
       spouseList.value = Array.isArray(sps) ? sps : []
     } catch (e) { spouseList.value = [] }
-    // 加载子女
-    try {
-      const { data: ch } = await api.get(`/members/${data.member_id}/children`)
-      children.value = ch.filter(c => c.mother_spouse_id === spouseId)
-    } catch (e) { /* ignore */ }
+    // 加载子女：后端详情已带 children（含生父/生母指向成员记录的子女），优先用它；
+    // 接口没带 children（旧后端/全量列表回退）时才按 mother_spouse_id 过滤所属成员子女
+    if (Array.isArray(data.children)) {
+      children.value = data.children
+    } else {
+      try {
+        const { data: ch } = await api.get(`/members/${data.member_id}/children`)
+        children.value = ch.filter(c => c.mother_spouse_id === spouseId)
+      } catch (e) { /* ignore */ }
+    }
     // 加载附件（新接口）
     try {
       const { data: att } = await api.get(`/spouses/${spouseId}/attachments`)
@@ -495,6 +519,7 @@ async function load() {
 }
 
 function goMember() { if (memberId.value) router.push(`/member/${memberId.value}`) }
+function goLinkedMember() { if (spouse.linked_member_id) router.push(`/member/${spouse.linked_member_id}`) }
 
 // 打开修改历史
 async function openVersions() {
@@ -577,6 +602,15 @@ function openEdit() {
   // 先清空：新字段（字/号/籍贯等）没有值时不会残留上一个配偶的内容
   Object.keys(editForm).forEach(k => delete editForm[k])
   const copy = JSON.parse(JSON.stringify(spouse))
+  // 详情页用成员记录补齐的字段在配偶记录里本是空的：编辑时还原为空，
+  // 避免保存时把补齐值写回配偶记录、与成员记录形成双份数据
+  ;(copy.filled_fields || [])
+    .filter(k => !['surname', 'given_name', 'birth_calendar', 'death_calendar'].includes(k))
+    .forEach(k => { copy[k] = '' })
+  delete copy.children
+  delete copy.linked_member_name
+  delete copy.filled_fields
+  delete copy.gender
   copy.birth_calendar = copy.birth_calendar || 'solar'
   copy.death_calendar = copy.death_calendar || 'solar'
   copy.birth_hour = copy.birth_hour || ''
@@ -609,6 +643,11 @@ async function saveSpouse() {
   await spouseConvertDate()        // 出生换算
   await spouseDeathConvertDate()   // 卒年换算
   const payload = { ...editForm }
+  delete payload.children
+  delete payload.linked_member_id
+  delete payload.linked_member_name
+  delete payload.filled_fields
+  delete payload.gender
   payload.name = (payload.surname || '') + (payload.given_name || '')
   payload.sort_order = order.value
   // 卒年规范化：留空=在世；"已逝"等标记转存 death_era
@@ -845,6 +884,7 @@ async function spouseDeathConvertDate() {
 
 <style scoped>
 .section { margin-bottom: 16px; }
+.linked-alert { margin-bottom: 16px; }
 .card-header { display: flex; align-items: center; justify-content: space-between; }
 .header-left { display: flex; align-items: center; gap: 12px; }
 .serif { font-size: 20px; font-family: "Songti SC", "SimSun", serif; }

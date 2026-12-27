@@ -35,6 +35,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	dbpkg "familytree/internal/db"
 	"github.com/gin-gonic/gin"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
@@ -2627,6 +2628,12 @@ func (h *MemberIOHandler) applyImport(a *importAnalysis, mode string, uid int, u
 		}
 		saveAdoptionsTx(tx, mid, resolveImportAdoptionsQ(tx, r))
 	}
+
+	// 配偶↔成员源头关联：导入配偶列建的配偶记录若本人也是族内成员
+	// （上门女婿/族内女儿），互证成立则回填 linked_member_id。必须在收尾
+	// 统一做：同批对方成员行可能后建、子女父母关系刚回填，逐行建配偶时
+	// 互证证据还不齐。规则与启动迁移共用（db/spouse_link.go）。
+	dbpkg.BackfillSpouseLinkedMembers(tx)
 
 	if res.Created == 0 && res.Updated == 0 {
 		_ = tx.Rollback()
