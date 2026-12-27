@@ -71,7 +71,7 @@ func TestChuiZhuAdoptionDualHang(t *testing.T) {
 	}
 }
 
-// 双挂开关关：继子只挂嗣父一边，生父下无出继副本；开关默认开。
+// 过继显示开关关：继子只显示在生父下（不在嗣父下），生父未记的义子仍挂养父；开关默认开。
 func TestChuiZhuAdoptionDualHangSwitchOff(t *testing.T) {
 	h, database := newGenerationTestEnv(t)
 	if !AdoptionDualHang(database) || !RuzhuiHangFatherInLaw(database) {
@@ -81,8 +81,9 @@ func TestChuiZhuAdoptionDualHangSwitchOff(t *testing.T) {
 		(1, 1, '张', '祖', '张祖', 1, 0, 0, '内纪', '本生'),
 		(2, 2, '张', '生父', '张生父', 1, 1, 0, '内纪', '本生'),
 		(3, 2, '张', '嗣父', '张嗣父', 1, 1, 0, '内纪', '本生'),
-		(4, 3, '张', '继子', '张继子', 1, 2, 0, '内纪', '本生')`)
-	mustExec(t, database, `INSERT INTO member_adoptions (member_id, father_id, kind, sort_order) VALUES (4, 3, '嗣父', 0)`)
+		(4, 3, '张', '继子', '张继子', 1, 2, 0, '内纪', '本生'),
+		(5, 3, '张', '义子', '张义子', 1, 0, 0, '内纪', '本生')`)
+	mustExec(t, database, `INSERT INTO member_adoptions (member_id, father_id, kind, sort_order) VALUES (4, 3, '嗣父', 0), (5, 3, '养父', 0)`)
 	mustExec(t, database, `INSERT OR REPLACE INTO settings (key, value) VALUES ('adoption_dual_hang', '0'), ('ruzhui_hang_father_in_law', '0')`)
 	if AdoptionDualHang(database) || RuzhuiHangFatherInLaw(database) {
 		t.Fatal("开关存 0 应为关")
@@ -95,20 +96,47 @@ func TestChuiZhuAdoptionDualHangSwitchOff(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("ListChuiZhu 解码失败: %v", err)
 	}
-	n := 0
+	byID := map[int64][]ChuiZhuMember{}
 	for _, pg := range resp.Pages {
 		for _, gen := range pg.Generations {
 			for _, m := range gen.Members {
-				if m.ID == 4 {
-					n++
-					if m.OutCopy {
-						t.Errorf("双挂关时不应有出继副本")
-					}
-				}
+				byID[m.ID] = append(byID[m.ID], m)
 			}
 		}
 	}
-	if n != 1 {
-		t.Errorf("双挂关时继子应只出现 1 份，实际 %d", n)
+	// 继子只 1 份、挂生父（关系格含生父、正文出继说明保留），不在嗣父下
+	if got := byID[4]; len(got) != 1 {
+		t.Fatalf("关时继子应只出现 1 份，实际 %d：%+v", len(got), got)
+	} else {
+		if got[0].OutCopy {
+			t.Errorf("关时不应有出继副本")
+		}
+		if !strings.Contains(got[0].Rel, "生父") {
+			t.Errorf("关时继子应挂生父，rel=%q", got[0].Rel)
+		}
+		if !strings.Contains(got[0].Adopt, "出继张嗣父为嗣") {
+			t.Errorf("关时继子正文应保留出继说明，adopt=%q", got[0].Adopt)
+		}
+	}
+	// 生父诸子含继子；嗣父诸子不含继子、格里不注嗣子（义子生父未记仍挂养父并注养子）
+	hasSon := func(m ChuiZhuMember, id int64) bool {
+		for _, son := range m.Sons {
+			if son.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if len(byID[2]) != 1 || !hasSon(byID[2][0], 4) {
+		t.Errorf("关时生父诸子应含继子：%+v", byID[2])
+	}
+	if len(byID[3]) != 1 || hasSon(byID[3][0], 4) {
+		t.Errorf("关时嗣父诸子不应含继子：%+v", byID[3])
+	}
+	if len(byID[3]) == 1 && (strings.Contains(byID[3][0].AdoptSons, "嗣子张继子") || !strings.Contains(byID[3][0].AdoptSons, "养子张义子")) {
+		t.Errorf("关时嗣父 adopt_sons 应无嗣子、有养子：%q", byID[3][0].AdoptSons)
+	}
+	if len(byID[5]) != 1 {
+		t.Errorf("关时生父未记的义子仍应挂养父出现 1 份，实际 %d", len(byID[5]))
 	}
 }

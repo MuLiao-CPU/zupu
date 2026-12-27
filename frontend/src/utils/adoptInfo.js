@@ -285,15 +285,21 @@ function adoptRowID(p) {
  *   roomId: 这一份代表的房（member_adoptions.id；0 = 本生/生父房），供 views 建房间索引
  */
 export function adoptHangSlots(m, has, opts) {
-  // 后台开关 adoption_dual_hang：关=只挂承嗣父一边（无生父出继副本、无兼祧其余嗣父副本）
+  // 后台开关 adoption_dual_hang（过继显示）：
+  //   开=养子/嗣子/兼祧在生父下（出继副本）与养父/嗣父下（本人，兼祧每位嗣父各一份）都显示；
+  //   关=只显示在生父下（本人挂生父、标出继，不在养父/嗣父下显示）；
+  //      生父未记/谱外时无生父可挂，保留挂养父/嗣父，避免成孤立根。
   const dualHang = !opts || opts.dualHang !== false
   const plan = adoptHangPlan(m, has)
   const canSee = adoptCanSee(has)
   const bioId = plan.bioId
   const bioInTree = bioId > 0 && canSee(bioId)
   const slots = []
-  if (plan.primary) {
-    // 出继/入继：本人那份挂主嗣父，生父下另挂一份（独立生父支）
+  if (plan.primary && !dualHang && bioInTree) {
+    // 关：只挂生父（outOnly，视图标「出继」不标「入继」），子嗣随本人
+    slots.push({ slot: 'self', fatherId: bioId, rel: childLineOf(m), point: null, roomId: 0, outOnly: true })
+  } else if (plan.primary) {
+    // 出继/入继：本人那份挂主嗣父/养父，生父下另挂一份（独立生父支）
     slots.push({ slot: 'self', fatherId: plan.primary.fatherId, rel: LINE_FOSTER, point: plan.primary, roomId: adoptRowID(plan.primary) })
     if (dualHang && bioInTree) slots.push({ slot: 'bio', fatherId: bioId, rel: childLineOf(m), point: null, roomId: 0 })
   } else if (bioInTree) {
@@ -308,7 +314,7 @@ export function adoptHangSlots(m, has, opts) {
   return {
     plan, bioId,
     bioDistinct: !!(dualHang && plan.primary && bioInTree),
-    selfAtBio: !plan.primary && bioInTree,
+    selfAtBio: bioInTree && (!plan.primary || !dualHang),
     slots
   }
 }

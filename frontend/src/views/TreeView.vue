@@ -502,7 +502,8 @@ const nodes = computed(() => {
       if (s.slot === 'self') {
         // 同一件事两面看：同族之间叫「入继」（承嗣父侧）/「出继」（生父侧）；
         // 生父在谱外（外姓、外族）进来的，是「收养」，不叫入继
-        if (s.point) Object.assign(node, inFields(s.point))
+        if (s.outOnly) Object.assign(node, { _outMark: '出继', _outColor: hang.plan.primary.color, _adoptOut: true, _adoptPrimaryKey: hang.plan.primary.key, _adoptDots: adoptMarks.dots })
+        else if (s.point) Object.assign(node, inFields(s.point))
         else if (!hang.plan.primary && hasZu(node)) Object.assign(node, inFields(null), { _inMark: zuMark(node), _inColor: adoptMarks.color })
         node._outMark = node._outMark || ''
         if (s.roomId > 0) pos.rooms.set(s.roomId, node)

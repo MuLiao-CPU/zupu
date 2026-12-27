@@ -167,15 +167,16 @@ func settingDefaultOn(db *sql.DB, key string) bool {
 	return v != "0" && v != "false"
 }
 
-// RuzhuiHangFatherInLaw 入赘挂岳父显示开关，默认开。
-// 开=树图里入赘女婿挂到岳父下方；关=女婿独立成根（入赘标记保留）。只影响显示。
+// RuzhuiHangFatherInLaw 入赘显示开关，默认开。
+// 开=树图里入赘女婿挂到岳父下方显示；关=女婿独立显示成一根（入赘标记保留）。只影响显示。
 func RuzhuiHangFatherInLaw(db *sql.DB) bool {
 	return settingDefaultOn(db, "ruzhui_hang_father_in_law")
 }
 
-// AdoptionDualHang 过继双挂显示开关，默认开。
-// 开=本人挂承嗣父、生父下另挂「出继」副本（兼祧每位嗣父下都挂）；
-// 关=只挂承嗣父一边（旧版显示）。只影响显示。
+// AdoptionDualHang 过继显示开关，默认开。
+// 开=养子/嗣子/兼祧在生父下（「出继」副本）与养父/嗣父下（本人，兼祧每位嗣父下各一份）都显示；
+// 关=只显示在生父下，不在养父/嗣父下显示；生父未记/谱外时仍挂养父/嗣父，避免成孤立根。
+// 只影响显示，不改数据。
 func AdoptionDualHang(db *sql.DB) bool {
 	return settingDefaultOn(db, "adoption_dual_hang")
 }

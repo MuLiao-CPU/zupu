@@ -395,7 +395,8 @@ const tree = computed(() => {
     holders.push(node)
     hang.slots.forEach(s => {
       if (s.slot === 'self') {
-        if (s.point) Object.assign(node, inFields(s.point))
+        if (s.outOnly) Object.assign(node, { _outMark: '出继', _outColor: hang.plan.primary.color, _adoptOut: true, _adoptPrimaryKey: hang.plan.primary.key, _adoptDots: adoptMarks.dots })
+        else if (s.point) Object.assign(node, inFields(s.point))
         else if (!hang.plan.primary && hasZu(node)) Object.assign(node, inFields(null), { _inMark: zuMark(node, { trad: true }), _inColor: adoptMarks.color })
         node._outMark = node._outMark || ''
         if (s.roomId > 0) pos.rooms.set(s.roomId, node)

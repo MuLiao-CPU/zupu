@@ -172,7 +172,7 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			showDaughters = v != "0"
 		}
 	}
-	// 家族设置：过继双挂（默认开；关=本人只挂承嗣父、生父下不挂出继副本）
+	// 家族设置：过继显示（默认开=生父与养父/嗣父下都显示；关=只显示在生父下，生父未记仍挂养父/嗣父）
 	dualHang := AdoptionDualHang(h.DB)
 	// 家族设置：日期显示口径三态（auto 按各人记录 / solar 全公历 / lunar 全农历，只影响显示）
 	dateDisplayMode := DateDisplayMode(h.DB)
@@ -335,6 +335,13 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			if a.FatherID <= 0 {
 				continue
 			}
+			// 过继显示关：有生父在谱的养子/嗣子只显示在生父下，养父/嗣父格里也不注嗣子/养子；
+			// 生父未记/谱外仍挂养父/嗣父，注记保留。嗣孙不受此开关影响。
+			if !dualHang && adoptionKind(a) != "嗣祖" && m.parentID() > 0 {
+				if _, ok := byID[m.parentID()]; ok && m.parentID() != a.FatherID {
+					continue
+				}
+			}
 			label := "嗣子"
 			switch adoptionKind(a) {
 			case "养父":
@@ -413,7 +420,7 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			}
 		}
 	}
-	// 兼祧承嗣子登记到每位「嗣父」名下（双挂关时不登记，只挂主嗣父一边）（五世图显示用；本人仍只挂第一位嗣父，不重复建树）
+	// 兼祧承嗣子登记到每位「嗣父」名下（过继显示关时不登记，只显示在生父下）（五世图显示用；本人仍只挂第一位嗣父，不重复建树）
 	for memberID, ads := range adoptMap {
 		m := byID[memberID]
 		if !dualHang || m == nil || !m.jianTiao || m.gender == 2 {
@@ -509,6 +516,10 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 				continue
 			}
 			bioParent := childParent[id]
+			if !dualHang && bioParent != nil {
+				// 过继显示关：只显示在生父下，本人不摘、不挂养父/嗣父（正文保留出继说明）
+				continue
+			}
 			if bioParent == nil {
 				// 生父未记/在谱外（继子、义子常见）：本人直接挂承嗣父名下，
 				// 不再当独立根掉出世系；生父不在谱内，无「出继」副本可放。
@@ -533,9 +544,6 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			// 承嗣父那边只要正常的详细资料，不再重复写出继说明；
 			// 但若同时有「嗣祖」关系，保留嗣孙说明（两个承嗣关系都要能看到）。
 			n.adopt = zuAdoptionText(n, adoptMap[id])
-			if !dualHang {
-				continue // 双挂关：只挂承嗣父一边，生父下不放出继副本
-			}
 			// 生父下放副本：叶子、标「出继」
 			cp := *n
 			cp.children = nil

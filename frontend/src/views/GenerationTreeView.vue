@@ -454,7 +454,10 @@ const layout = computed(() => {
     posOf.set(m.id, pos)
     hang.slots.forEach(s => {
       if (s.slot === 'self') {
-        if (plan.primary) {
+        if (plan.primary && s.outOnly) {
+          // 过继显示关：只挂生父，标「出」
+          list.push({ ...m, father_id: s.fatherId, _rel: s.rel, _outMark: '出', _outColor: plan.primary.color, _adoptOut: true, _adoptDots: marks.dots, _realId: m.id })
+        } else if (plan.primary) {
           list.push({ ...m, father_id: s.fatherId, _rel: s.rel, _inMark: adoptInMark(m, bioId > 0, { short: true }), _inColor: plan.primary.color, _adoptDots: marks.dots, _realId: m.id })
         } else if (plan.home) {
           // 嗣父=生父本人（兼承本房）：仍在生父下，本人节点标「入/收 兼」

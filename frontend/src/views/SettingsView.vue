@@ -18,17 +18,18 @@
           </span>
         </el-form-item>
         <el-form-item label="入赘显示">
-          <el-switch v-model="form.ruzhui_hang_father_in_law" active-text="入赘女婿挂岳父名下" />
+          <el-switch v-model="form.ruzhui_hang_father_in_law" active-text="开启：入赘女婿挂岳父名下显示" />
           <span class="form-hint">
-            默认开。开：世系图里入赘（含疑似入赘）女婿挂到岳父下方，子女顺着往下排。
-            关：女婿独立成根（入赘标记保留）。只影响显示，不改数据。
+            默认开。开启：世系图里入赘（含疑似入赘）女婿挂到岳父下方显示，子女顺着往下排。
+            关闭：女婿独立显示、成一根（入赘标记保留）。只影响显示，不改数据。
           </span>
         </el-form-item>
         <el-form-item label="过继显示">
-          <el-switch v-model="form.adoption_dual_hang" active-text="过继双挂（生父、嗣父下都显示）" />
+          <el-switch v-model="form.adoption_dual_hang" active-text="开启：生父与养父/嗣父下都显示" />
           <span class="form-hint">
-            默认开。开：过继子本人挂嗣父/养父，生父下另挂「出继」副本，兼祧在每位嗣父下都挂。
-            关：只挂嗣父/养父一边。树图与垂珠/牒记谱书都受此开关控制，只影响显示。
+            默认开。开启：养子、嗣子、兼祧等在生父下（「出继」副本）与养父/嗣父下（本人，兼祧每位嗣父下各一份）都显示。
+            关闭：只显示在生父下，不在养父/嗣父下显示；生父未记/在谱外时无生父可挂，仍挂养父/嗣父，避免成孤立根。
+            树图与垂珠/牒记谱书都受此开关控制，只影响显示，不改数据。
           </span>
         </el-form-item>
         <el-form-item label="初始密码">

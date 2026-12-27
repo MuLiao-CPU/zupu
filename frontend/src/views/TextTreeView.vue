@@ -363,7 +363,10 @@ const layout = computed(() => {
     posOf.set(m.id, pos)
     hang.slots.forEach(s => {
       if (s.slot === 'self') {
-        if (plan.primary) {
+        if (plan.primary && s.outOnly) {
+          // 过继显示关：只挂生父，标「出继」
+          items.push({ ...base, father_id: s.fatherId, _rel: s.rel, _outCopy: true, _adoptColor: plan.primary.color, _adoptKey: plan.primary.key, _adoptDots: marks.dots })
+        } else if (plan.primary) {
           // 配对颜色：出继副本与承嗣父下本人共用同一条成员过继关系的颜色
           items.push({ ...base, father_id: s.fatherId, _rel: s.rel, _inHang: true, _adoptColor: plan.primary.color, _adoptKey: plan.primary.key, _adoptDots: marks.dots })
         } else {

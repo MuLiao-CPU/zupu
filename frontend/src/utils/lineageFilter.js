@@ -1,9 +1,9 @@
 // 世系图可视化筛选（纯函数，无 Vue 依赖，可 node 单测）
 //
-// 四项能力共用同一口径「树上实际父节点」：
-//   本人挂承嗣父（adopt_father_id）时父 = 承嗣父；入赘挂岳父时父 = 岳父；
-//   其余父 = 生父，无生父取生母（与 lineageParentId 同口径）。
-// 这样高亮线与图上实际连线一致，旁支不变色。
+// 四项能力共用同一口径「上行父节点」：
+//   有养父/嗣父/继父等承嗣关系时父 = 承嗣父（嗣父优先于养父，与后端 fillAdoptFather 一致），
+//   上行链/两人关系路径经承嗣父往上走、同样变色；入赘挂岳父时父 = 岳父；
+//   其余父 = 生父，无生父取生母（与 lineageParentId 同口径）。旁支不变色。
 
 import { lineageParentId } from './lineage.js'
 import { ruzhuiHangParents } from './ruzhui.js'
@@ -23,6 +23,13 @@ export function buildParentMap(members, { ruzhuiHangOn = true } = {}) {
     if (!m) continue
     const id = Number(m.id)
     let p = Number(m.adopt_father_id) || 0
+    if (!p && Array.isArray(m.adoptions)) {
+      // 接口没带 adopt_father_id 时从 adoptions 推：嗣父优先，其次养父（继父等同口径）
+      for (const kind of ['嗣父', '养父']) {
+        const hit = m.adoptions.find(a => a && String(a.kind || '嗣父').trim() === kind && Number(a.father_id) > 0)
+        if (hit) { p = Number(hit.father_id); break }
+      }
+    }
     if (!p) {
       const rz = ruzhuiHang.get(id)
       if (rz && rz.fatherInLawId) p = Number(rz.fatherInLawId)
