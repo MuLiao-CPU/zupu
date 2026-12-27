@@ -51,7 +51,7 @@
 import { ref, computed, watch } from 'vue'
 import {
   buildParentMap, buildChildrenMap, generationRangeIds, ancestorChain,
-  neighborhoodIds, nearestCommonAncestor, relationText, intersectIdSets, memberOptionLabels, wufuSet, jiuzuSet
+  neighborhoodIds, relationPathIds, relationText, intersectIdSets, memberOptionLabels, wufuSet, jiuzuSet
 } from '../utils/lineageFilter'
 
 const props = defineProps({
@@ -85,21 +85,21 @@ const relation = computed(() => {
 })
 
 const wufuIds = computed(() => (kinMode.value === 'wufu' && focusId.value)
-  ? wufuSet(parentMap.value, childrenMap.value, focusId.value) : new Set())
+  ? wufuSet(parentMap.value, childrenMap.value, focusId.value, props.members) : new Set())
 const jiuzuIds = computed(() => (kinMode.value === 'jiuzu' && focusId.value)
-  ? jiuzuSet(parentMap.value, childrenMap.value, focusId.value) : new Set())
+  ? jiuzuSet(parentMap.value, childrenMap.value, focusId.value, props.members) : new Set())
 const kinCount = computed(() => kinMode.value === 'jiuzu' ? jiuzuIds.value.size : wufuIds.value.size)
 
 const state = computed(() => {
   const sets = []
   sets.push(generationRangeIds(props.members, genFrom.value, genTo.value))
   if (focusId.value && onlyNeighborhood.value) {
-    sets.push(neighborhoodIds(parentMap.value, childrenMap.value, focusId.value, up.value, down.value))
+    sets.push(neighborhoodIds(parentMap.value, childrenMap.value, focusId.value, up.value, down.value, props.members))
   }
   let relationPath = null
   if (personA.value && personB.value) {
-    const r = nearestCommonAncestor(parentMap.value, personA.value, personB.value)
-    if (r) relationPath = new Set([...r.pathA, ...r.pathB])
+    // 赘婿与妻族人路径经妻子，其余到共祖
+    relationPath = relationPathIds(props.members, parentMap.value, personA.value, personB.value)
     if (onlyRelationPath.value) sets.push(relationPath || new Set([Number(personA.value), Number(personB.value)]))
   }
   if (kinMode.value && focusId.value && onlyKin.value) {

@@ -6,7 +6,7 @@
 //   其余父 = 生父，无生父取生母（与 lineageParentId 同口径）。旁支不变色。
 
 import { lineageParentId } from './lineage.js'
-import { ruzhuiHangParents } from './ruzhui.js'
+import { ruzhuiHangParents, isRuzhui, ruzhuiWifeId, ruzhuiSuspectWife } from './ruzhui.js'
 
 export function memberName(m) {
   if (!m) return ''
@@ -28,6 +28,11 @@ export function buildParentMap(members, { ruzhuiHangOn = true } = {}) {
       for (const kind of ['嗣父', '养父']) {
         const hit = m.adoptions.find(a => a && String(a.kind || '嗣父').trim() === kind && Number(a.father_id) > 0)
         if (hit) { p = Number(hit.father_id); break }
+      }
+      // 继父/义父/嗣祖等其他承嗣写法同样随承嗣父一系，不漏
+      if (!p) {
+        const hit = m.adoptions.find(a => a && Number(a.father_id) > 0)
+        if (hit) p = Number(hit.father_id)
       }
     }
     if (!p) {
@@ -80,7 +85,7 @@ export function ancestorChain(parentMap, id) {
 }
 
 // 选中人物前后辈范围：向上 up 辈祖先 + 向下 down 辈后代（含本人）
-export function neighborhoodIds(parentMap, childrenMap, id, up, down) {
+export function neighborhoodIds(parentMap, childrenMap, id, up, down, members = null) {
   const out = new Set()
   const start = Number(id) || 0
   if (!start) return out
@@ -99,6 +104,12 @@ export function neighborhoodIds(parentMap, childrenMap, id, up, down) {
     }
     frontier = next
     if (!frontier.length) break
+  }
+  // 赘婿随老婆：选赘婿带妻子，选妻子带赘婿（前后辈范围含配偶一侧）
+  if (members) {
+    const wifeMap = ruzhuiWifeMap(members)
+    if (wifeMap.get(start)) out.add(wifeMap.get(start))
+    for (const [husband, wife] of wifeMap) if (wife === start) out.add(husband)
   }
   return out
 }
@@ -156,6 +167,85 @@ function areSpouses(byId, members, a, b) {
   return (members || []).some(m => m &&
     ((Number(m.father_id) === a && Number(m.mother_id) === b) ||
      (Number(m.father_id) === b && Number(m.mother_id) === a)))
+}
+
+// 赘婿随老婆：赘婿 id -> 妻 id（已标入赘或疑似入赘，妻为本谱女性成员）。
+// 与树挂载开关无关：开关关时女婿独立成根，亲属称谓仍经妻子算（岳父不是父亲）。
+export function ruzhuiWifeMap(members) {
+  const list = members || []
+  const out = new Map()
+  for (const m of list) {
+    if (!m || Number(m.gender) !== 1) continue
+    let wid = 0
+    if (isRuzhui(m)) wid = ruzhuiWifeId(m, list)
+    else {
+      const w = ruzhuiSuspectWife(m, list)
+      if (w) wid = Number(w.id)
+    }
+    if (wid && wid !== Number(m.id)) out.set(Number(m.id), wid)
+  }
+  return out
+}
+
+// 妻之亲属称谓 -> 赘婿对他的称谓（t 为他对妻子的称谓）
+function inLawTitle(t) {
+  if (!t) return ''
+  const direct = {
+    父亲: '岳父', 母亲: '岳母', 儿子: '继子', 女儿: '继女',
+    兄: '内兄', 弟: '内弟', 姐: '大姨', 妹: '小姨',
+    兄弟: '内兄弟', 姐妹: '大小姨',
+    伯父: '伯岳父', 叔父: '叔岳父', 叔伯: '叔伯岳父', 姑母: '妻姑母',
+    侄子: '内侄', 侄女: '内侄女'
+  }
+  if (direct[t]) return direct[t]
+  let m = t.match(/^外(曾)?祖(父|母)$/)
+  if (m) return `外${m[1] || ''}岳祖${m[2]}`
+  m = t.match(/^(曾|高|天|烈|太|远|鼻)?祖(父|母)$/)
+  if (m) return `${m[1] || ''}岳祖${m[2]}`
+  m = t.match(/^(堂|从堂|族)(兄|弟|兄弟)$/)
+  if (m) return `内${t}`
+  m = t.match(/^(堂|从堂|族)(姐|妹|姐妹)$/)
+  if (m) return m[1] + (m[2] === '姐' ? '大姨' : m[2] === '妹' ? '小姨' : '大小姨')
+  m = t.match(/^(堂|从堂|族)(伯|叔|叔伯)$/)
+  if (m) return `${t}岳父`
+  m = t.match(/^(堂|从堂|族)姑母$/)
+  if (m) return `妻${t}`
+  m = t.match(/^(伯|叔|叔伯)(曾|高)?祖父$/)
+  if (m) return `${m[1]}岳${m[2] || ''}祖父`
+  m = t.match(/^姑(曾|高)?祖母$/)
+  if (m) return `妻姑${m[1] || ''}祖母`
+  m = t.match(/^(堂|从堂|族)?(侄孙女?|曾侄孙女?|玄侄孙女?|侄女?)$/)
+  if (m) return `内${t}`
+  if (/^(孙|曾孙|玄孙|来孙)/.test(t)) return `妻之${t}`
+  return `妻之${t}`
+}
+
+// 妻之亲属对赘婿的称谓（t 为该亲属对妻子的称谓）
+function sonInLawTitle(t) {
+  if (!t) return ''
+  const direct = {
+    父亲: '女婿', 母亲: '女婿',
+    祖父: '孙女婿', 祖母: '孙女婿',
+    曾祖父: '曾孙女婿', 曾祖母: '曾孙女婿',
+    高祖父: '玄孙女婿', 高祖母: '玄孙女婿',
+    兄: '妹夫', 姐: '妹夫', 弟: '姐夫', 妹: '姐夫',
+    兄弟: '姐夫/妹夫', 姐妹: '姐夫/妹夫',
+    伯父: '侄女婿', 叔父: '侄女婿', 叔伯: '侄女婿', 姑母: '侄女婿',
+    侄子: '姑父', 侄女: '姑父', 儿子: '继父', 女儿: '继父'
+  }
+  if (direct[t]) return direct[t]
+  let m = t.match(/^(堂|从堂|族)(兄|姐)$/)
+  if (m) return `${m[1]}妹夫`
+  m = t.match(/^(堂|从堂|族)(弟|妹)$/)
+  if (m) return `${m[1]}姐夫`
+  m = t.match(/^(堂|从堂|族)(伯|叔|叔伯|姑母)$/)
+  if (m) return `${m[1]}侄女婿`
+  m = t.match(/^(伯|叔|叔伯)(曾|高)?祖父$/) || t.match(/^姑(曾|高)?祖母$/)
+  if (m) return m[2] ? '曾侄孙女婿' : '侄孙女婿'
+  m = t.match(/^(堂|从堂|族)(侄女?|侄孙女?)$/)
+  if (m) return `${m[1]}姑父`
+  if (/^(天|烈|太|远|鼻)祖/.test(t)) return '远孙女婿'
+  return '姻亲'
 }
 
 // 旁系前缀：距共祖 1 代无前缀，2 堂，3 从堂，4 及更远族
@@ -217,7 +307,46 @@ function titleOf(byId, members, parentMap, base, other) {
   return stem ? prefix + stem + (!prefix && down === 1 && !female ? '子' : '') : `${prefix}族孙辈（低${down}辈）`
 }
 
+// 母亲 id（生母或嗣母/养母成员）：继子随父一系，嗣母称母亲
+function motherIdOf(m) {
+  if (!m) return 0
+  if (Array.isArray(m.adoptions)) {
+    const hit = m.adoptions.find(x => x && Number(x.mother_id) > 0)
+    if (hit) return Number(hit.mother_id)
+  }
+  return Number(m.mother_id) || 0
+}
+
+// other 对妻子的称谓（母系直系补齐：岳母/外祖辈不在父系链上，单列）
+function wifeSideTitle(byId, members, parentMap, wifeId, otherId) {
+  const wife = byId.get(wifeId)
+  const other = byId.get(otherId)
+  if (!wife || !other) return ''
+  if (Number(wife.father_id) === otherId) return '父亲'
+  if (Number(wife.mother_id) === otherId) return '母亲'
+  for (const pid of [Number(wife.father_id) || 0, Number(wife.mother_id) || 0]) {
+    const p = pid && byId.get(pid)
+    if (!p) continue
+    const maternal = pid === Number(wife.mother_id)
+    if (Number(p.father_id) === otherId) return maternal ? '外祖父' : '祖父'
+    if (Number(p.mother_id) === otherId) return maternal ? '外祖母' : '祖母'
+  }
+  // 同母兄弟姐妹（父系链算不出时）
+  const sameParent = (Number(wife.father_id) && Number(wife.father_id) === Number(other.father_id)) ||
+    (Number(wife.mother_id) && Number(wife.mother_id) === Number(other.mother_id))
+  if (sameParent) {
+    const rw = rankNumber(wife.rank); const ro = rankNumber(other.rank)
+    const elder = rw && ro && rw !== ro ? ro < rw : null
+    if (elder === null) return isFemale(other) ? '姐妹' : '兄弟'
+    return isFemale(other) ? (elder ? '姐' : '妹') : (elder ? '兄' : '弟')
+  }
+  return titleOf(byId, members, parentMap, wifeId, otherId)
+}
+
 // 两人称谓：{ bOfA: 乙是甲的…, aOfB: 甲是乙的… }；夫妻单列，算不出为空串
+// 口径：继子/养子/嗣子随嗣父/养父/继父一系（父映射承嗣父优先，上下辈都有）；
+//       赘婿随老婆——妻族称谓经妻子变换（岳父/岳母/内兄/大姨…，反向女婿/姐夫/妹夫…），
+//       不把岳父算成父亲。赘婿本人后代仍按父系（儿子/孙子）。
 export function kinshipTitle(members, parentMap, a, b) {
   const byId = new Map((members || []).map(m => [Number(m && m.id), m]))
   const A = Number(a); const B = Number(b)
@@ -228,10 +357,85 @@ export function kinshipTitle(members, parentMap, a, b) {
       aOfB: isFemale(byId.get(A)) ? '妻子' : '丈夫'
     }
   }
-  return {
-    bOfA: titleOf(byId, members, parentMap, A, B),
-    aOfB: titleOf(byId, members, parentMap, B, A)
+  const wifeMap = ruzhuiWifeMap(members)
+  const wifeA = wifeMap.get(A) || 0
+  const wifeB = wifeMap.get(B) || 0
+  // 两赘婿娶姐妹：连襟
+  if (wifeA && wifeB && wifeA !== wifeB) {
+    const wa = byId.get(wifeA); const wb = byId.get(wifeB)
+    const sisters = wa && wb && ((Number(wa.father_id) && Number(wa.father_id) === Number(wb.father_id)) ||
+      (Number(wa.mother_id) && Number(wa.mother_id) === Number(wb.mother_id)))
+    if (sisters) return { bOfA: '连襟', aOfB: '连襟' }
   }
+  const isDescendantOf = (id, anc) => ancestorChain(parentMap, id).includes(anc)
+  if (wifeA && B !== wifeA && !isDescendantOf(B, A)) {
+    const t = wifeSideTitle(byId, members, parentMap, wifeA, B)
+    if (t) return { bOfA: inLawTitle(t), aOfB: sonInLawTitle(t) }
+  }
+  if (wifeB && A !== wifeB && !isDescendantOf(A, B)) {
+    const t = wifeSideTitle(byId, members, parentMap, wifeB, A)
+    if (t) return { bOfA: sonInLawTitle(t), aOfB: inLawTitle(t) }
+  }
+  // 女儿之子：外孙/外甥（赘婿之子对岳父是外孙，不按挂载链算孙子）
+  const momB = motherIdOf(byId.get(B))
+  const mom = momB && byId.get(momB)
+  if (mom && A !== momB) {
+    if (Number(mom.father_id) === A || Number(mom.mother_id) === A) {
+      return {
+        bOfA: isFemale(byId.get(B)) ? '外孙女' : '外孙',
+        aOfB: isFemale(byId.get(A)) ? '外祖母' : '外祖父'
+      }
+    }
+    const aNode = byId.get(A)
+    const momSibling = aNode && ((Number(mom.father_id) && Number(mom.father_id) === Number(aNode.father_id)) ||
+      (Number(mom.mother_id) && Number(mom.mother_id) === Number(aNode.mother_id)))
+    if (momSibling) {
+      return {
+        bOfA: isFemale(byId.get(B)) ? '外甥女' : '外甥',
+        aOfB: isFemale(aNode) ? '姨母' : '舅舅'
+      }
+    }
+  }
+  const momA = motherIdOf(byId.get(A))
+  const momANode = momA && byId.get(momA)
+  if (momANode && B !== momA && (Number(momANode.father_id) === B || Number(momANode.mother_id) === B)) {
+    return {
+      bOfA: isFemale(byId.get(B)) ? '外祖母' : '外祖父',
+      aOfB: isFemale(byId.get(A)) ? '外孙女' : '外孙'
+    }
+  }
+  // 母亲（生母/嗣母/养母）不在父系链上，单列；其余走父映射（承嗣父优先）
+  let bOfA = motherIdOf(byId.get(A)) === B ? '母亲' : titleOf(byId, members, parentMap, A, B)
+  let aOfB = motherIdOf(byId.get(B)) === A ? '母亲' : titleOf(byId, members, parentMap, B, A)
+  if (!bOfA && motherIdOf(byId.get(B)) === A) bOfA = isFemale(byId.get(B)) ? '女儿' : '儿子'
+  if (!aOfB && motherIdOf(byId.get(A)) === B) aOfB = isFemale(byId.get(A)) ? '女儿' : '儿子'
+  return { bOfA, aOfB }
+}
+
+// 两人关系路径 id 集合（高亮/只显示路径用）：赘婿与妻族人路径经妻子，
+// 其余为两人到共祖的上行链；无共祖返回 null
+export function relationPathIds(members, parentMap, a, b) {
+  const A = Number(a); const B = Number(b)
+  if (!A || !B) return null
+  const wifeMap = ruzhuiWifeMap(members)
+  const viaWife = (sonInLaw, wife, other) => {
+    if (other === wife) return new Set([sonInLaw, wife])
+    const r = nearestCommonAncestor(parentMap, wife, other)
+    if (!r) return null
+    return new Set([sonInLaw, wife, ...r.pathA, ...r.pathB])
+  }
+  const wifeA = wifeMap.get(A) || 0
+  const wifeB = wifeMap.get(B) || 0
+  if (wifeA && B !== wifeA && !ancestorChain(parentMap, B).includes(A)) {
+    const p = viaWife(A, wifeA, B)
+    if (p) return p
+  }
+  if (wifeB && A !== wifeB && !ancestorChain(parentMap, A).includes(B)) {
+    const p = viaWife(B, wifeB, A)
+    if (p) return p
+  }
+  const r = nearestCommonAncestor(parentMap, A, B)
+  return r ? new Set([...r.pathA, ...r.pathB]) : null
 }
 
 // 两人关系文字说明：共祖与代数距离 + 称谓（乙是甲的…/甲是乙的…）
@@ -247,6 +451,16 @@ export function relationText(members, parentMap, a, b) {
   const kin = kinshipTitle(members, parentMap, a, b)
   const kinText = kin.bOfA && kin.aOfB
     ? `；称谓：${nameOf(b)} 是 ${nameOf(a)} 的${kin.bOfA}，${nameOf(a)} 是 ${nameOf(b)} 的${kin.aOfB}` : ''
+  // 赘婿随老婆：与妻族人的关系经妻子相连，不按共祖/直系说
+  const wifeMap = ruzhuiWifeMap(members)
+  const wifeA = wifeMap.get(Number(a)) || 0
+  const wifeB = wifeMap.get(Number(b)) || 0
+  if (kinText && wifeA && Number(b) !== wifeA && !ancestorChain(parentMap, Number(b)).includes(Number(a))) {
+    return `${nameOf(a)} 与 ${nameOf(b)} 经妻子 ${nameOf(wifeA)} 相连${kinText}`
+  }
+  if (kinText && wifeB && Number(a) !== wifeB && !ancestorChain(parentMap, Number(a)).includes(Number(b))) {
+    return `${nameOf(b)} 与 ${nameOf(a)} 经妻子 ${nameOf(wifeB)} 相连${kinText}`
+  }
   const r = nearestCommonAncestor(parentMap, a, b)
   if (!r) return kinText
     ? `${nameOf(a)} 与 ${nameOf(b)} 为夫妻${kinText}`
@@ -264,7 +478,7 @@ export function relationText(members, parentMap, a, b) {
 //   上至高祖（上 4 代）、下至玄孙（下 4 代），旁系至同高祖的族兄弟一辈。
 //   判定：本人上行到共祖 a 代（a≤4），对方从共祖下行 b 代，a+b≤8 且世代差 |a-b|≤4。
 //   父节点口径与上行链一致（过继经嗣父/养父、入赘经岳父），配偶不在五服血亲内。
-export function wufuSet(parentMap, childrenMap, id) {
+export function wufuSet(parentMap, childrenMap, id, members = null) {
   const out = new Set()
   const start = Number(id) || 0
   if (!start) return out
@@ -289,6 +503,19 @@ export function wufuSet(parentMap, childrenMap, id) {
       if (!frontier.length) break
     }
   }
+  // 赘婿随老婆：赘婿五服/九族随妻子一系（并入妻子整套+妻子本人）；
+  // 妻子及妻族人（妻子在范围内）把赘婿一并带入
+  if (members) {
+    const wifeMap = ruzhuiWifeMap(members)
+    const wife = wifeMap.get(start) || 0
+    if (wife) {
+      for (const x of wufuSet(parentMap, childrenMap, wife, members)) out.add(x)
+      out.add(wife)
+    }
+    for (const [husband, w] of wifeMap) {
+      if (husband !== start && (w === start || out.has(w))) out.add(husband)
+    }
+  }
   out.delete(start)
   return out
 }
@@ -297,7 +524,7 @@ export function wufuSet(parentMap, childrenMap, id) {
 //   上至高祖、下至玄孙（世代 ±4），旁系为同出高祖的各支后代：
 //   本人上行到共祖 a 代（a≤4），对方从共祖下行 b 代，世代差 |a-b|≤4（不限 a+b）。
 //   比五服（a+b≤8）更宽，五服内必在九族内。父节点口径同五服。
-export function jiuzuSet(parentMap, childrenMap, id) {
+export function jiuzuSet(parentMap, childrenMap, id, members = null) {
   const out = new Set()
   const start = Number(id) || 0
   if (!start) return out
@@ -319,6 +546,19 @@ export function jiuzuSet(parentMap, childrenMap, id) {
       }
       frontier = next
       if (!frontier.length) break
+    }
+  }
+  // 赘婿随老婆：赘婿五服/九族随妻子一系（并入妻子整套+妻子本人）；
+  // 妻子及妻族人（妻子在范围内）把赘婿一并带入
+  if (members) {
+    const wifeMap = ruzhuiWifeMap(members)
+    const wife = wifeMap.get(start) || 0
+    if (wife) {
+      for (const x of jiuzuSet(parentMap, childrenMap, wife, members)) out.add(x)
+      out.add(wife)
+    }
+    for (const [husband, w] of wifeMap) {
+      if (husband !== start && (w === start || out.has(w))) out.add(husband)
     }
   }
   out.delete(start)

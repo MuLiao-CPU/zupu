@@ -23,10 +23,23 @@ export function isRuzhui(m) {
   return /[赘贅贄]/.test(ct)
 }
 
+// 配偶记录 spouse_id 指向的本谱女性成员 id（无子女时妻的兜底来源）
+function spouseMemberWifeId(m, members) {
+  if (!m || !Array.isArray(m.spouses)) return 0
+  const byId = new Map((members || []).map(x => [Number(x && x.id), x]))
+  for (const s of m.spouses) {
+    const sid = Number(s && s.spouse_id) || 0
+    const w = sid && byId.get(sid)
+    if (w && Number(w.gender) === 2) return sid
+  }
+  return 0
+}
+
 // 推断的妻（本谱女性成员）id；推断不出返回 0
+// 赘婿随老婆显示亲属关系：有子女取子女之母，无子女退回配偶记录指向的本谱女性
 export function ruzhuiWifeId(m, members) {
   if (!isRuzhui(m)) return 0
-  return childrenMotherId(m, members)
+  return childrenMotherId(m, members) || spouseMemberWifeId(m, members)
 }
 
 // 由「他的子女的 mother_id」找本谱女性（多个生母取子女最多者，并列取 id 小者）
@@ -193,7 +206,7 @@ export function ruzhuiHangParents(members, enabled = true) {
     if (Number(m.father_id) || 0) continue
     if (hasAdoptFather(m)) continue
     const marked = isRuzhui(m)
-    const wifeId = childrenMotherId(m, list)
+    const wifeId = childrenMotherId(m, list) || (marked ? spouseMemberWifeId(m, list) : 0)
     if (!wifeId) continue
     // 未标入赘时 childrenMotherId 命中即疑似入赘口径（男/无生父/未过继已在上面筛过）
     const wife = byId.get(wifeId)
