@@ -35,6 +35,7 @@
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
 
+    <LineageFilterBar :members="members" :ruzhui-hang-on="ruzhuiHangOn" @change="onLineageFilter" />
     <div class="canvas-wrap" ref="wrap" @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown">
       <svg :width="svgW" :height="svgH" ref="svg" class="su-svg" :class="{ 'tf-on': treeFontActive }" :style="treeFontStyle">
         <defs>
@@ -64,7 +65,7 @@
               <!-- 主成员框 -->
               <rect :x="n.x" :y="n.y" :width="NODE_W" :height="NODE_H" rx="4"
                 :fill="n.subAnnot ? '#d9cbb6' : (n.dead ? '#ece4d6' : '#fffef8')"
-                :stroke="n.highlight ? '#d9534f' : '#8c5a3c'" :stroke-width="n.highlight ? 2 : 1.2" />
+                :stroke="(n.highlight || lineageHighlightIds.has(n.id)) ? '#d9534f' : '#8c5a3c'" :stroke-width="lineageHighlightIds.has(n.id) ? 3 : (n.highlight ? 2 : 1.2)" />
               <text :x="n.x + NODE_W / 2" :y="n.y + 26" text-anchor="middle"
                 font-family="Kaiti, STKaiti, KaiTi, serif" fill="#3a2a18" font-size="15" font-weight="600">
                 {{ n.displayName }}
@@ -212,6 +213,7 @@ import { formatLifeDates } from '../utils/dateFormat'
 import { memberKnown, lostContactText, NO_HEIR_TRAD } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiMark, ruzhuiHangParents } from '../utils/ruzhui'
+import LineageFilterBar from '../components/LineageFilterBar.vue'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, lineSplitActive, sortSpousesByOrder } from '../utils/spouseGroups'
 import { spouseMaritalMark, spouseStatusLabel } from '../utils/spouseStatus'
 import { lineageParentId } from '../utils/lineage'
@@ -223,6 +225,10 @@ const members = ref([])
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 const ruzhuiHangOn = ref(true)   // 入赘挂岳父显示开关（后台设置，默认开）
 const adoptionDualHangOn = ref(true) // 过继双挂显示开关（后台设置，默认开）
+const lineageVisibleIds = ref(null) // 世系筛选：null=不过滤
+const lineageHighlightIds = ref(new Set()) // 上行/关系路径高亮
+function onLineageFilter(st) { lineageVisibleIds.value = st.visibleIds; lineageHighlightIds.value = st.highlightIds }
+function applyLineageFilter(list) { const ids = lineageVisibleIds.value; return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || []) }
 const branches = ref([])
 const branchFilter = ref('all') // 'all' = 全部，'unassigned' = 未分房，数字 = 房支 id
 const extraShowIds = ref([]) // 选择「不加入但显示」时额外显示的未分房后代 id
@@ -230,10 +236,14 @@ const hasAdoptMark = computed(() => (members.value || []).some(m => Array.isArra
 
 const visibleMembers = computed(() => {
   const v = branchFilter.value
-  if (v === 'all') return members.value
-  if (v === 'unassigned') return members.value.filter(m => (m.branch_id || 0) === 0)
-  const extra = new Set(extraShowIds.value || [])
-  return members.value.filter(m => (m.branch_id || 0) === v || extra.has(m.id))
+  let list
+  if (v === 'all') list = members.value
+  else if (v === 'unassigned') list = members.value.filter(m => (m.branch_id || 0) === 0)
+  else {
+    const extra = new Set(extraShowIds.value || [])
+    list = members.value.filter(m => (m.branch_id || 0) === v || extra.has(m.id))
+  }
+  return applyLineageFilter(list)
 })
 const branchPromptVisible = ref(false)
 const unassignedDesc = ref([])

@@ -21,6 +21,7 @@
       <span class="hint">纯文字 + 直角连线 · 姓名竖排 · 排行/标注在名字左侧</span>
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
+    <LineageFilterBar :members="members" :ruzhui-hang-on="ruzhuiHangOn" @change="onLineageFilter" />
     <div ref="wrapRef" class="canvas-wrap"
          @wheel.prevent="onWheel"
          @mousedown="onDown" @mousemove="onMove" @mouseup="onUp" @mouseleave="onUp"
@@ -42,7 +43,7 @@
                   :fill="d.color" class="adopt-dot" :data-rel="d.key || null"><title>{{ d.title }}</title></circle>
           <!-- 姓名：竖排一字一行 -->
           <text v-for="(ch, ci) in n.chars" :key="ci" :x="n.x" :y="n.top + 14 + ci * 18"
-                text-anchor="middle" font-size="15" class="nm" :fill="n.outCopy ? '#8a7f6d' : '#2f2a22'">{{ ch }}</text>
+                text-anchor="middle" font-size="15" class="nm" :fill="lineageHighlightIds.has(n.mid) ? '#d9534f' : (n.outCopy ? '#8a7f6d' : '#2f2a22')" :font-weight="lineageHighlightIds.has(n.mid) ? 'bold' : 'normal'">{{ ch }}</text>
           <!-- 女儿：在排行列下方加「女」 -->
           <text v-if="n.isFemale" :x="n.x - 16" :y="n.top + 14 + n.rankChars.length * 15"
                 text-anchor="middle" font-size="12" fill="#8a7f6d">女</text>
@@ -77,6 +78,7 @@ import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiMark, ruzhuiHangParents } from '../utils/ruzhui'
+import LineageFilterBar from '../components/LineageFilterBar.vue'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { lineageParentId } from '../utils/lineage'
 import { rankNum, compareSiblings } from '../utils/rank'
@@ -92,6 +94,10 @@ const exporting = ref(false)
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 const ruzhuiHangOn = ref(true)   // 入赘挂岳父显示开关（后台设置，默认开）
 const adoptionDualHangOn = ref(true) // 过继双挂显示开关（后台设置，默认开）
+const lineageVisibleIds = ref(null) // 世系筛选：null=不过滤
+const lineageHighlightIds = ref(new Set()) // 上行/关系路径高亮
+function onLineageFilter(st) { lineageVisibleIds.value = st.visibleIds; lineageHighlightIds.value = st.highlightIds }
+function applyLineageFilter(list) { const ids = lineageVisibleIds.value; return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || []) }
 
 const NAME_LH = 18      // 竖排每字行高
 const TOP = 28          // 顶部留白
@@ -334,7 +340,7 @@ function exportPng() {
 const hasAdoptMark = computed(() => (members.value || []).some(m => Array.isArray(m.adoptions) && m.adoptions.length > 0))
 
 const layout = computed(() => {
-  const list = members.value || []
+  const list = applyLineageFilter(members.value || [])
   const empty = { nodes: [], lines: [], gens: [], words: [], width: 800, height: 400 }
   if (!list.length) return empty
 

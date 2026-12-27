@@ -45,6 +45,7 @@
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
 
+    <LineageFilterBar :members="members" :ruzhui-hang-on="ruzhuiHangOn" @change="onLineageFilter" />
     <div class="canvas-wrap" ref="wrap" v-loading="loading"
          @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown">
       <svg :width="svgW" :height="svgH" ref="svg" class="gen-svg" :class="{ 'tf-on': treeFontActive }" :style="treeFontStyle">
@@ -89,8 +90,8 @@
             <g class="p-node" :data-mid="n.id" :data-real-mid="n.mid" :data-copy="n.copy ? 1 : 0" @click="goMember(n.mid || n.id)">
               <circle :cx="n.cx" :cy="n.y" :r="R"
                       :fill="n.female ? '#8c2b1e' : '#fffdf6'"
-                      :stroke="n.female ? '#5f1a11' : '#8c5a3c'"
-                      :stroke-width="n.female ? 1.2 : 1.4" />
+                      :stroke="lineageHighlightIds.has(n.mid || n.id) ? '#d9534f' : (n.female ? '#5f1a11' : '#8c5a3c')"
+                      :stroke-width="lineageHighlightIds.has(n.mid || n.id) ? 3 : (n.female ? 1.2 : 1.4)" />
               <!-- 圈内中央：族内女性写「女」；族内男性留空（排行不入圈） -->
               <text v-if="n.center" :x="n.cx" :y="n.y" text-anchor="middle"
                     dominant-baseline="middle"
@@ -176,6 +177,7 @@ import { lineageParentId } from '../utils/lineage'
 import { rankNum, birthKey, compareSiblings } from '../utils/rank'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiHangParents } from '../utils/ruzhui'
+import LineageFilterBar from '../components/LineageFilterBar.vue'
 import { genderText } from '../utils/gender'
 import { exportHighResPng, exportVectorSvg, exportPrintPDF, exportInfiniteCanvasPdf, infiniteCanvasPdfMessage } from '../utils/treeExport'
 import PrintExportDialog from '../components/PrintExportDialog.vue'
@@ -215,6 +217,10 @@ const members = ref([])
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 const ruzhuiHangOn = ref(true)   // 入赘挂岳父显示开关（后台设置，默认开）
 const adoptionDualHangOn = ref(true) // 过继双挂显示开关（后台设置，默认开）
+const lineageVisibleIds = ref(null) // 世系筛选：null=不过滤
+const lineageHighlightIds = ref(new Set()) // 上行/关系路径高亮
+function onLineageFilter(st) { lineageVisibleIds.value = st.visibleIds; lineageHighlightIds.value = st.highlightIds }
+function applyLineageFilter(list) { const ids = lineageVisibleIds.value; return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || []) }
 const loading = ref(false)
 const exporting = ref(false)
 
@@ -424,7 +430,7 @@ const layout = computed(() => {
     const bandXs = []   // 各始祖分带的起始 x（供模板重复画世代标签）
   const raw = members.value || []
   // 全部成员都渲染（多始祖由后面的分带逻辑处理）
-  const base = raw
+  const base = applyLineageFilter(raw)
 
   const empty = { nodes: [], connections: [], rows: [], w: 1000, h: 400 }
   if (!base.length) return empty

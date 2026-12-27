@@ -39,6 +39,7 @@
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
 
+    <LineageFilterBar :members="members" :ruzhui-hang-on="ruzhuiHangOn" @change="onLineageFilter" />
     <div class="canvas-wrap" ref="wrap" @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown">
       <svg :width="svgW" :height="svgH" ref="svg" class="tree-svg" :class="{ 'tf-on': treeFontActive }" :style="treeFontStyle">
         <defs>
@@ -65,6 +66,10 @@
           <g v-for="(edge, i) in visibleEdges" :key="'e'+i">
             <path :d="edge.d" :stroke="edge.sep ? '#8c5a3c' : '#8c5a3c'" :stroke-width="edge.sep ? 1 : 1.5" :stroke-dasharray="edge.dashed ? '8,4' : 'none'" fill="none" :opacity="edge.sep ? 0.5 : 1" />
           </g>
+          <!-- 上行/关系路径高亮连线（旁支不变） -->
+          <g v-for="(d, i) in highlightEdges" :key="'he'+i">
+            <path :d="d" stroke="#d9534f" stroke-width="3" fill="none" opacity="0.9" />
+          </g>
           <!-- 节点 -->
           <g v-for="n in visibleNodes" :key="n._uid || n.id" class="node-group"
              :data-mid="n.id" :data-copy="(n._adoptOut || n._adoptCopy) ? 1 : 0">
@@ -73,7 +78,7 @@
               <image v-if="n.portrait && portraitLoad !== 'off'" :href="portraitSrc(n.portrait)" :x="n.x - 30" :y="n.y" :width="60" :height="60" :clip-path="`url(#clip${n._uid||n.id})`" />
               <rect v-else :x="n.x - 30" :y="n.y" :width="60" :height="60" rx="8"
                 :fill="n.dead ? '#d9cbb6' : '#e8d5b8'"
-                :stroke="n.highlight ? '#d9534f' : '#8c5a3c'" stroke-width="1.5" />
+                :stroke="(n.highlight || lineageHighlightIds.has(n.id)) ? '#d9534f' : '#8c5a3c'" :stroke-width="lineageHighlightIds.has(n.id) ? 3 : 1.5" />
               <text v-if="!n.portrait" :x="n.x" :y="n.y + 37" text-anchor="middle" font-size="22" fill="#8c5a3c">{{ n.displayName?.charAt(0) }}</text>
               <!-- 姓名竖排（头像左侧） -->
               <text v-for="(ch, ci) in n.nameChars" :key="'nc'+ci"
@@ -253,6 +258,7 @@ import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput }
 import { memberKnown, lostContactText, NO_HEIR } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiMark, ruzhuiHangParents } from '../utils/ruzhui'
+import LineageFilterBar from '../components/LineageFilterBar.vue'
 import AccountPwDialog from '../components/AccountPwDialog.vue'
 import MemberEditDialog from '../components/MemberEditDialog.vue'
 import { detectCompoundSplit, confirmCompoundSurname } from '../utils/compoundSurname'
@@ -268,10 +274,14 @@ const branchFilter = ref('all') // 'all' = 全部，'unassigned' = 未分房，�
 const extraShowIds = ref([]) // 选择「不加入但显示」时额外显示的未分房后代 id
 const visibleMembers = computed(() => {
   const v = branchFilter.value
-  if (v === 'all') return members.value
-  if (v === 'unassigned') return members.value.filter(m => (m.branch_id || 0) === 0)
-  const extra = new Set(extraShowIds.value || [])
-  return members.value.filter(m => (m.branch_id || 0) === v || extra.has(m.id))
+  let list
+  if (v === 'all') list = members.value
+  else if (v === 'unassigned') list = members.value.filter(m => (m.branch_id || 0) === 0)
+  else {
+    const extra = new Set(extraShowIds.value || [])
+    list = members.value.filter(m => (m.branch_id || 0) === v || extra.has(m.id))
+  }
+  return applyLineageFilter(list)
 })
 const branchPromptVisible = ref(false)
 const unassignedDesc = ref([])
@@ -281,6 +291,10 @@ const familySurname = ref('')
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 const ruzhuiHangOn = ref(true)   // 入赘挂岳父显示开关（后台设置，默认开）
 const adoptionDualHangOn = ref(true) // 过继双挂显示开关（后台设置，默认开）
+const lineageVisibleIds = ref(null) // 世系筛选：null=不过滤
+const lineageHighlightIds = ref(new Set()) // 上行/关系路径高亮
+function onLineageFilter(st) { lineageVisibleIds.value = st.visibleIds; lineageHighlightIds.value = st.highlightIds }
+function applyLineageFilter(list) { const ids = lineageVisibleIds.value; return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || []) }
 // 外姓入谱开关（默认关）：开时世系图里的编辑弹窗也允许改姓
 const allowForeignSurname = ref(false)
 // 复姓表（后端下发）与「本次编辑是否已问过」的记忆
@@ -1018,6 +1032,25 @@ const edges = computed(() => {
     result.push({ d: `M${sepX1} ${waijiBoundaryY.value} L${sepX2} ${waijiBoundaryY.value}`, dashed: true, sep: true })
   }
   return result
+})
+
+// 高亮连线：父子都在高亮集合内才画红色折线（按布局节点对象身份对应副本）
+const highlightEdges = computed(() => {
+  const hl = lineageHighlightIds.value
+  if (!hl || !hl.size) return []
+  const bySrc = new Map()
+  nodes.value.forEach(n => { if (n._src) bySrc.set(n._src, n) })
+  const out = []
+  nodes.value.forEach(n => {
+    if (!hl.has(n.id) || !n.children) return
+    n.children.forEach(k => {
+      const kn = bySrc.get(k)
+      if (!kn || !hl.has(kn.id)) return
+      const midY = n.y + NODE_H + GEN_GAP / 2
+      out.push(`M${n.x} ${n.y + AVATAR} L${n.x} ${midY} L${kn.x} ${midY} L${kn.x} ${kn.y - 4}`)
+    })
+  })
+  return out
 })
 
 // ===== 视野内渲染 =====
