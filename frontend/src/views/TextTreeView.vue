@@ -90,6 +90,8 @@ const zoom = ref(1)
 const showGenLabel = ref(true)
 const exporting = ref(false)
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
+const ruzhuiHangOn = ref(true)   // 入赘挂岳父显示开关（后台设置，默认开）
+const adoptionDualHangOn = ref(true) // 过继双挂显示开关（后台设置，默认开）
 
 const NAME_LH = 18      // 竖排每字行高
 const TOP = 28          // 顶部留白
@@ -341,12 +343,12 @@ const layout = computed(() => {
   //   子嗣按 lineage_side 挂到父亲对应的那一份（生父线 → 生父支那份；嗣父线 → 本人那份 = 主嗣父位），
   //   每个子嗣只挂一份（见 utils/adoptInfo 的 adoptHangSlots / adoptHangTarget）。
   const ids = new Set(list.map(m => m.id))
-  const ruzhuiHang = ruzhuiHangParents(list) // 入赘/疑似入赘：挂岳父名下（见 utils/ruzhui）
+  const ruzhuiHang = ruzhuiHangParents(list, ruzhuiHangOn.value) // 入赘/疑似入赘：挂岳父名下（见 utils/ruzhui）
   const items = []
   const posOf = new Map()   // 成员 id → { self: 条目id, bio: 独立生父支条目id 或 null }
   list.forEach(m => {
     const bioId = lineageParentId(m) // 无生父时取生母（女性成员生女儿）
-    const hang = adoptHangSlots(m, id => ids.has(id))
+    const hang = adoptHangSlots(m, id => ids.has(id), { dualHang: adoptionDualHangOn.value })
     const plan = hang.plan
     const marks = adoptMarksOf(m)
     // 该子女已按房落位（新数据）→ 房内按正常主线画，不再用旧「生父线/嗣父线」两线分层
@@ -710,6 +712,8 @@ onMounted(async () => {
   try {
     const { data: st } = await api.get('/settings/family-surname')
     inferMother.value = !!(st && st.mother_default)
+    ruzhuiHangOn.value = !st || st.ruzhui_hang_father_in_law !== false
+    adoptionDualHangOn.value = !st || st.adoption_dual_hang !== false
   } catch (e) { /* ignore */ }
   await nextTick()
   syncView()

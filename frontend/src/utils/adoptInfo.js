@@ -284,7 +284,9 @@ function adoptRowID(p) {
  *   rel   : '生父' | '嗣父'（该份挂到「父亲」的哪一份，用 adoptHangTarget 解析）
  *   roomId: 这一份代表的房（member_adoptions.id；0 = 本生/生父房），供 views 建房间索引
  */
-export function adoptHangSlots(m, has) {
+export function adoptHangSlots(m, has, opts) {
+  // 后台开关 adoption_dual_hang：关=只挂承嗣父一边（无生父出继副本、无兼祧其余嗣父副本）
+  const dualHang = !opts || opts.dualHang !== false
   const plan = adoptHangPlan(m, has)
   const canSee = adoptCanSee(has)
   const bioId = plan.bioId
@@ -293,19 +295,19 @@ export function adoptHangSlots(m, has) {
   if (plan.primary) {
     // 出继/入继：本人那份挂主嗣父，生父下另挂一份（独立生父支）
     slots.push({ slot: 'self', fatherId: plan.primary.fatherId, rel: LINE_FOSTER, point: plan.primary, roomId: adoptRowID(plan.primary) })
-    if (bioInTree) slots.push({ slot: 'bio', fatherId: bioId, rel: childLineOf(m), point: null, roomId: 0 })
+    if (dualHang && bioInTree) slots.push({ slot: 'bio', fatherId: bioId, rel: childLineOf(m), point: null, roomId: 0 })
   } else if (bioInTree) {
     // 本人就在生父下（含兼承本房：嗣父=生父本人）：没有独立生父支副本
     slots.push({ slot: 'self', fatherId: bioId, rel: plan.home ? LINE_FOSTER : childLineOf(m), point: plan.home || null, roomId: adoptRowID(plan.home) })
   } else {
     slots.push({ slot: 'self', fatherId: 0, rel: '', point: plan.home || null, roomId: adoptRowID(plan.home) })
   }
-  plan.extras.forEach((p, j) => {
+  if (dualHang) plan.extras.forEach((p, j) => {
     slots.push({ slot: 'extra', idx: j, fatherId: p.fatherId, rel: LINE_FOSTER, point: p, roomId: adoptRowID(p) })
   })
   return {
     plan, bioId,
-    bioDistinct: !!(plan.primary && bioInTree),
+    bioDistinct: !!(dualHang && plan.primary && bioInTree),
     selfAtBio: !plan.primary && bioInTree,
     slots
   }

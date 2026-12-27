@@ -1920,7 +1920,33 @@ func (h *MemberIOHandler) decideAction(r *importRow, all map[int64]*memberLite, 
 // 能在本谱查到同名成员（唯一）就记 father_id，否则原样存成谱外文本。
 // 同名消歧：写「姓名（其父姓名）」按「姓名 + 生父姓名」匹配（与生父列同口径），
 // 如「张心德（张辉明）」；括号内也可写其父 ID。匹配不到唯一成员仍存文本（只存姓名）。
+// adoptionQuerier *sql.DB 与 *sql.Tx 都能查：导入落库时在事务内解析，
+// 同批靠前已插入的嗣父/养父也能匹配到 father_id（prepare 阶段查库还看不到）。
+type adoptionQuerier interface {
+	QueryRow(query string, args ...interface{}) *sql.Row
+}
+
 func (h *MemberIOHandler) parseImportAdoptions(raw, kind string) []Adoption {
+	return parseImportAdoptionsQ(h.DB, raw, kind)
+}
+
+// importAdoptionsFilled 导入行是否填了嗣父/养父/嗣祖任一列
+func importAdoptionsFilled(r *importRow) bool {
+	return strings.TrimSpace(r.Raw["foster_names"]) != "" ||
+		strings.TrimSpace(r.Raw["raise_names"]) != "" ||
+		strings.TrimSpace(r.Raw["zu_names"]) != ""
+}
+
+// resolveImportAdoptionsQ 解析一行导入的全部过继关系（嗣父+养父+嗣祖）
+func resolveImportAdoptionsQ(q adoptionQuerier, r *importRow) []Adoption {
+	out := []Adoption{}
+	out = append(out, parseImportAdoptionsQ(q, r.Raw["foster_names"], "嗣父")...)
+	out = append(out, parseImportAdoptionsQ(q, r.Raw["raise_names"], "养父")...)
+	out = append(out, parseImportAdoptionsQ(q, r.Raw["zu_names"], "嗣祖")...)
+	return out
+}
+
+func parseImportAdoptionsQ(q adoptionQuerier, raw, kind string) []Adoption {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
@@ -1938,12 +1964,12 @@ func (h *MemberIOHandler) parseImportAdoptions(raw, kind string) []Adoption {
 		var id int64
 		var cnt int
 		if parent != "" {
-			h.DB.QueryRow(`SELECT COUNT(*), COALESCE(MIN(m.id),0) FROM members m
+			q.QueryRow(`SELECT COUNT(*), COALESCE(MIN(m.id),0) FROM members m
 				LEFT JOIN members f ON f.id = m.father_id
 				WHERE m.name = ? AND (f.name = ? OR CAST(m.father_id AS TEXT) = ?)`,
 				name, parent, parent).Scan(&cnt, &id)
 		} else {
-			h.DB.QueryRow(`SELECT COUNT(*), COALESCE(MIN(id),0) FROM members WHERE name = ?`, name).Scan(&cnt, &id)
+			q.QueryRow(`SELECT COUNT(*), COALESCE(MIN(id),0) FROM members WHERE name = ?`, name).Scan(&cnt, &id)
 		}
 		if cnt == 1 {
 			out = append(out, Adoption{FatherID: id, Kind: kind})
@@ -2034,9 +2060,7 @@ func (h *MemberIOHandler) prepareCreate(r *importRow) error {
 	setStr("record_type", &m.RecordType)
 	setStr("birth_father_text", &m.BirthFatherText)
 	// 嗣父/养父/嗣祖：多人用「、」「，」「;」分隔；本谱能查到同名成员就存 id，否则留作文本
-	m.Adoptions = append(m.Adoptions, h.parseImportAdoptions(r.Raw["foster_names"], "嗣父")...)
-	m.Adoptions = append(m.Adoptions, h.parseImportAdoptions(r.Raw["raise_names"], "养父")...)
-	m.Adoptions = append(m.Adoptions, h.parseImportAdoptions(r.Raw["zu_names"], "嗣祖")...)
+	m.Adoptions = resolveImportAdoptionsQ(h.DB, r)
 	setStr("birth_calendar", &m.BirthCalendar)
 	setStr("birth_gregorian", &m.BirthGregorian)
 	setStr("birth_lunar", &m.BirthLunar)
@@ -2392,6 +2416,29 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 		old.DeathEra = v
 	}
 
+	// 过继关系：填了嗣父/养父/嗣祖任一列才整体替换（applyImport 落库）；
+	// 与库中一致时不算改动，避免导出文件反复导入永远显示要更新。
+	if importAdoptionsFilled(r) {
+		want := map[string]int{}
+		for _, a := range resolveImportAdoptionsQ(h.DB, r) {
+			want[adoptionSig(a.FatherID, a.FatherText, a.Kind)]++
+		}
+		for _, a := range loadAdoptions(h.DB, r.MemberID) {
+			sig := adoptionSig(a.FatherID, a.FatherText, a.Kind)
+			if want[sig] > 0 {
+				want[sig]--
+			} else {
+				want[sig] = -1
+			}
+		}
+		for _, n := range want {
+			if n != 0 {
+				changes = append(changes, "过继关系")
+				break
+			}
+		}
+	}
+
 	// 配偶：只新增缺失的
 	if v := r.Raw["spouse_name"]; v != "" {
 		names, types := parseSpouseRefs(v, r.Raw["spouse_type"])
@@ -2467,6 +2514,7 @@ func (h *MemberIOHandler) applyImport(a *importAnalysis, mode string, uid int, u
 
 	// 本表新增行 → 新 ID
 	newID := map[*importRow]int64{}
+	applied := map[*importRow]bool{} // 本轮成功写入的行（过继落库只处理这些）
 
 	handleErr := func(r *importRow, err error) error {
 		if mode == "skip" {
@@ -2490,6 +2538,7 @@ func (h *MemberIOHandler) applyImport(a *importAnalysis, mode string, uid int, u
 				continue
 			}
 			newID[r] = id
+			applied[r] = true
 			r.MemberID = id
 			res.Created++
 			res.CreatedIDs = append(res.CreatedIDs, id)
@@ -2507,6 +2556,7 @@ func (h *MemberIOHandler) applyImport(a *importAnalysis, mode string, uid int, u
 				}
 				continue
 			}
+			applied[r] = true
 			res.Updated++
 			res.UpdatedIDs = append(res.UpdatedIDs, r.MemberID)
 			n, err := h.insertSpousesTx(tx, r.MemberID, r)
@@ -2559,6 +2609,23 @@ func (h *MemberIOHandler) applyImport(a *importAnalysis, mode string, uid int, u
 				return e
 			}
 		}
+	}
+
+	// 过继关系落库：事务内重新解析（同批新增的嗣父/养父此时已插入、父母已回填，
+	// 同名消歧也能对上）；新建行照单保存，更新行仅在填了嗣父/养父/嗣祖列时整体替换，
+	// 没填则保留成员管理里手动维护的关系。
+	for _, r := range a.Rows {
+		if !applied[r] || !importAdoptionsFilled(r) {
+			continue
+		}
+		mid := r.MemberID
+		if mid == 0 {
+			mid = newID[r]
+		}
+		if mid == 0 {
+			continue
+		}
+		saveAdoptionsTx(tx, mid, resolveImportAdoptionsQ(tx, r))
 	}
 
 	if res.Created == 0 && res.Updated == 0 {

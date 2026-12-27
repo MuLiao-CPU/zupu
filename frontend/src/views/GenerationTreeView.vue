@@ -213,6 +213,8 @@ const MARK_TEXT = {
 
 const members = ref([])
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
+const ruzhuiHangOn = ref(true)   // 入赘挂岳父显示开关（后台设置，默认开）
+const adoptionDualHangOn = ref(true) // 过继双挂显示开关（后台设置，默认开）
 const loading = ref(false)
 const exporting = ref(false)
 
@@ -433,12 +435,12 @@ const layout = computed(() => {
   //   子嗣按 lineage_side 挂到父亲对应的那一份（生父线 → 生父支那份；嗣父线 → 本人那份 = 主嗣父位），
   //   每个子嗣只挂一份（见 utils/adoptInfo 的 adoptHangSlots / adoptHangTarget）。
   const ids = new Set(base.map(m => m.id))
-  const ruzhuiHang = ruzhuiHangParents(base) // 入赘/疑似入赘：挂岳父名下（见 utils/ruzhui）
+  const ruzhuiHang = ruzhuiHangParents(base, ruzhuiHangOn.value) // 入赘/疑似入赘：挂岳父名下（见 utils/ruzhui）
   const list = []
   const posOf = new Map()   // 成员 id → { self: 节点id, bio: 独立生父支节点id 或 null }
   base.forEach(m => {
     const bioId = lineageParentId(m) // 无生父时取生母（女性成员生女儿）
-    const hang = adoptHangSlots(m, id => ids.has(id))
+    const hang = adoptHangSlots(m, id => ids.has(id), { dualHang: adoptionDualHangOn.value })
     const plan = hang.plan
     // 配对颜色：同一条过继关系两侧（生父副本的「出」与承嗣父侧的「入/收」）同色
     const marks = adoptMarksOf(m)
@@ -1130,6 +1132,8 @@ async function load() {
     members.value = mr.data || []
     migrations.value = Array.isArray(mg.data) ? mg.data : []
     inferMother.value = !!(sr.data && sr.data.mother_default)
+    ruzhuiHangOn.value = !sr.data || sr.data.ruzhui_hang_father_in_law !== false
+    adoptionDualHangOn.value = !sr.data || sr.data.adoption_dual_hang !== false
   } catch (e) {
     ElMessage.error('加载成员失败：' + (e?.message || e))
   } finally {

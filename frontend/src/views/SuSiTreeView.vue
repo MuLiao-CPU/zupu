@@ -204,6 +204,8 @@ const router = useRouter()
 
 const members = ref([])
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
+const ruzhuiHangOn = ref(true)   // 入赘挂岳父显示开关（后台设置，默认开）
+const adoptionDualHangOn = ref(true) // 过继双挂显示开关（后台设置，默认开）
 const branches = ref([])
 const branchFilter = ref('all') // 'all' | 'unassigned' | 数字
 const recordFilter = ref('all') // 'all' | '内纪' | '外纪'
@@ -367,11 +369,11 @@ const tree = computed(() => {
   const posOf = new Map()   // 成員 id → { self, bio }（bio = 獨立的生父支副本，沒有 = null）
   const holders = []        // 本人 + 各副本（都可能有子嗣：兄弟排序、連線都要遍歷）
   const pending = []        // { node, fatherId, rel }，第二遍按位掛
-  const ruzhuiHang = ruzhuiHangParents(list) // 入赘/疑似入赘：挂岳父名下（见 utils/ruzhui）
+  const ruzhuiHang = ruzhuiHangParents(list, ruzhuiHangOn.value) // 入赘/疑似入赘：挂岳父名下（见 utils/ruzhui）
   byId.forEach(node => {
     if (node.clan_type === '出继外姓') node._outMark = '出继外姓'
     const bioId = lineageParentId(node) // 无生父时取生母（女性成员生女儿）
-    const hang = adoptHangSlots(node, id => byId.has(id))
+    const hang = adoptHangSlots(node, id => byId.has(id), { dualHang: adoptionDualHangOn.value })
     // 配對顏色：同一條過繼關係兩側（出繼/入繼）同色
     const adoptMarks = adoptMarksOf(node)
     const inMark = () => adoptInMark(node, bioId > 0, { trad: true })
@@ -841,6 +843,8 @@ async function load() {
   try {
     const { data: st } = await api.get('/settings/family-surname')
     inferMother.value = !!(st && st.mother_default)
+    ruzhuiHangOn.value = !st || st.ruzhui_hang_father_in_law !== false
+    adoptionDualHangOn.value = !st || st.adoption_dual_hang !== false
   } catch (e) { /* ignore */ }
   await nextTick()
   fitToView()

@@ -182,7 +182,8 @@ export function ruzhuiMark(m, opts = {}) {
 //      +（已标入赘 或 疑似入赘）+ 岳父在本谱。
 // 返回 Map：女婿 id → { wifeId, fatherInLawId, suspect }（suspect=未标入赘靠推断）。
 // 只影响树图挂载，不改数据；妻子/岳父不在当前可见列表时不挂（调用方按可见集过滤）。
-export function ruzhuiHangParents(members) {
+export function ruzhuiHangParents(members, enabled = true) {
+  if (!enabled) return new Map() // 后台开关关：女婿独立成根，不挂岳父
   const list = Array.isArray(members) ? members : []
   const byId = new Map()
   for (const x of list) byId.set(Number(x && x.id), x)

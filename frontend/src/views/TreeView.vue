@@ -279,6 +279,8 @@ const pendingBranchId = ref(null)
 const pendingBranchName = ref('')
 const familySurname = ref('')
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
+const ruzhuiHangOn = ref(true)   // 入赘挂岳父显示开关（后台设置，默认开）
+const adoptionDualHangOn = ref(true) // 过继双挂显示开关（后台设置，默认开）
 // 外姓入谱开关（默认关）：开时世系图里的编辑弹窗也允许改姓
 const allowForeignSurname = ref(false)
 // 复姓表（后端下发）与「本次编辑是否已问过」的记忆
@@ -464,10 +466,10 @@ const nodes = computed(() => {
   const posOf = new Map()   // 成员 id → { self, bio }（bio = 独立的生父支副本，没有 = null）
   const holders = []        // 本人 + 各副本（都可能有子嗣：兄弟排序、连线都要遍历）
   const pending = []        // { node, fatherId, rel }，第二遍按位挂
-  const ruzhuiHang = ruzhuiHangParents(list) // 入赘/疑似入赘：挂岳父名下（见 utils/ruzhui）
+  const ruzhuiHang = ruzhuiHangParents(list, ruzhuiHangOn.value) // 入赘/疑似入赘：挂岳父名下（见 utils/ruzhui）
   byId.forEach(node => {
     const bioId = lineageParentId(node) // 无生父时取生母（女性成员生女儿）
-    const hang = adoptHangSlots(node, id => byId.has(id))
+    const hang = adoptHangSlots(node, id => byId.has(id), { dualHang: adoptionDualHangOn.value })
     // 配对颜色：同一条 member_adoptions 关系在生父侧「出继」与承嗣父侧「入继」同色
     const adoptMarks = adoptMarksOf(node)
     const inMark = () => adoptInMark(node, bioId > 0)
@@ -1075,6 +1077,8 @@ async function load() {
     const { data: fsData } = await api.get('/settings/family-surname')
     familySurname.value = fsData.family_surname || ''
     inferMother.value = !!fsData.mother_default
+    ruzhuiHangOn.value = fsData.ruzhui_hang_father_in_law !== false
+    adoptionDualHangOn.value = fsData.adoption_dual_hang !== false
     allowForeignSurname.value = !!fsData.allow_foreign_surname
     compoundSurnames.value = fsData.compound_surnames || []
   } catch (e) { /* ignore */ }

@@ -70,3 +70,45 @@ func TestChuiZhuAdoptionDualHang(t *testing.T) {
 		t.Errorf("义子之子应随之入图 1 份，实际 %d", len(byID[6]))
 	}
 }
+
+// 双挂开关关：继子只挂嗣父一边，生父下无出继副本；开关默认开。
+func TestChuiZhuAdoptionDualHangSwitchOff(t *testing.T) {
+	h, database := newGenerationTestEnv(t)
+	if !AdoptionDualHang(database) || !RuzhuiHangFatherInLaw(database) {
+		t.Fatal("两个显示开关应默认开")
+	}
+	mustExec(t, database, `INSERT INTO members (id, generation, surname, given_name, name, gender, father_id, mother_id, record_type, clan_type) VALUES
+		(1, 1, '张', '祖', '张祖', 1, 0, 0, '内纪', '本生'),
+		(2, 2, '张', '生父', '张生父', 1, 1, 0, '内纪', '本生'),
+		(3, 2, '张', '嗣父', '张嗣父', 1, 1, 0, '内纪', '本生'),
+		(4, 3, '张', '继子', '张继子', 1, 2, 0, '内纪', '本生')`)
+	mustExec(t, database, `INSERT INTO member_adoptions (member_id, father_id, kind, sort_order) VALUES (4, 3, '嗣父', 0)`)
+	mustExec(t, database, `INSERT OR REPLACE INTO settings (key, value) VALUES ('adoption_dual_hang', '0'), ('ruzhui_hang_father_in_law', '0')`)
+	if AdoptionDualHang(database) || RuzhuiHangFatherInLaw(database) {
+		t.Fatal("开关存 0 应为关")
+	}
+	w := callHandler(h.ListChuiZhu, httptest.NewRequest(http.MethodGet, "/api/members/chuizhu", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("ListChuiZhu 状态码 = %d body=%s", w.Code, w.Body.String())
+	}
+	var resp ChuiZhuResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("ListChuiZhu 解码失败: %v", err)
+	}
+	n := 0
+	for _, pg := range resp.Pages {
+		for _, gen := range pg.Generations {
+			for _, m := range gen.Members {
+				if m.ID == 4 {
+					n++
+					if m.OutCopy {
+						t.Errorf("双挂关时不应有出继副本")
+					}
+				}
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("双挂关时继子应只出现 1 份，实际 %d", n)
+	}
+}

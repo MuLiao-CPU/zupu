@@ -160,6 +160,26 @@ func (h *SettingsHandler) GetVersion(c *gin.Context) {
 // AllowForeignSurname 外姓入谱（外姓同宗）开关，默认关。
 // 含义：关=成员姓氏固定为本族姓（新成员不填姓自动填本族姓）；
 // 开=成员可用非本族姓氏，且姓氏可自由修改。已有外姓成员数据在开关关闭后照常保留。
+// settingDefaultOn 默认开的显示开关：settings 里没存过或存的不是 0/false 都算开。
+func settingDefaultOn(db *sql.DB, key string) bool {
+	var v string
+	db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = ?), '1')`, key).Scan(&v)
+	return v != "0" && v != "false"
+}
+
+// RuzhuiHangFatherInLaw 入赘挂岳父显示开关，默认开。
+// 开=树图里入赘女婿挂到岳父下方；关=女婿独立成根（入赘标记保留）。只影响显示。
+func RuzhuiHangFatherInLaw(db *sql.DB) bool {
+	return settingDefaultOn(db, "ruzhui_hang_father_in_law")
+}
+
+// AdoptionDualHang 过继双挂显示开关，默认开。
+// 开=本人挂承嗣父、生父下另挂「出继」副本（兼祧每位嗣父下都挂）；
+// 关=只挂承嗣父一边（旧版显示）。只影响显示。
+func AdoptionDualHang(db *sql.DB) bool {
+	return settingDefaultOn(db, "adoption_dual_hang")
+}
+
 func AllowForeignSurname(db *sql.DB) bool {
 	var v string
 	db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'allow_foreign_surname'), '0')`).Scan(&v)
@@ -284,8 +304,10 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 		"mother_default":         motherDefault == "1" || motherDefault == "true",
 		"date_display_mode":      dateDisplayMode,
 		// 兼容旧前端/旧脚本：布尔值表示是否「全部按农历」
-		"date_display_lunar":    dateDisplayMode == dbpkg.DateDisplayLunar,
-		"allow_foreign_surname": AllowForeignSurname(h.DB),
+		"date_display_lunar":        dateDisplayMode == dbpkg.DateDisplayLunar,
+		"allow_foreign_surname":     AllowForeignSurname(h.DB),
+		"ruzhui_hang_father_in_law": RuzhuiHangFatherInLaw(h.DB),
+		"adoption_dual_hang":        AdoptionDualHang(h.DB),
 		// 固定初始密码开关 + 是否已设置（不回显明文，安全优先；改密/清空走 PUT）
 		"use_fixed_initial_password": UseFixedInitialPassword(h.DB),
 		"fixed_initial_password_set": utf8.RuneCountInString(fixedInitialPasswordStored(h.DB)) >= FixedInitialPasswordMinLen,
@@ -306,26 +328,28 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 	// 全部字段用指针：区分「未提交该字段」（保持原值）与「提交空串」（显式清空）。
 	// 这样部分更新（如谱书封面页只提交 xiuci / title_with_xiuci）不会把堂号/郡望/祖籍等清空。
 	var body struct {
-		Surname              *string `json:"surname"`
-		FamilyName           *string `json:"family_name"`
-		Tanghao              *string `json:"tanghao"`
-		Junwang              *string `json:"junwang"`
-		BranchDesignation    *string `json:"branch_designation"`
-		Zuji                 *string `json:"zuji"`
-		ShizuName            *string `json:"shizu_name"`
-		ShizuBio             *string `json:"shizu_bio"`
-		ShiqianzuName        *string `json:"shiqianzu_name"`
-		ShiqianzuPlace       *string `json:"shiqianzu_place"`
-		TotemImage           *string `json:"totem_image"`
-		TotemStyle           *string `json:"totem_style"`
-		TotemFontSize        *int    `json:"totem_font_size"`
-		DiejiShowSisters     *bool   `json:"dieji_show_sisters"`
-		ChuizhuShowDaughters *bool   `json:"chuizhu_show_daughters"`
-		SpouseShowName       *bool   `json:"spouse_show_name"`
-		MotherDefault        *bool   `json:"mother_default"`
-		DateDisplayMode      *string `json:"date_display_mode"`
-		DateDisplayLunar     *bool   `json:"date_display_lunar"` // 兼容旧客户端（true→lunar，false→auto）
-		AllowForeignSurname  *bool   `json:"allow_foreign_surname"`
+		Surname               *string `json:"surname"`
+		FamilyName            *string `json:"family_name"`
+		Tanghao               *string `json:"tanghao"`
+		Junwang               *string `json:"junwang"`
+		BranchDesignation     *string `json:"branch_designation"`
+		Zuji                  *string `json:"zuji"`
+		ShizuName             *string `json:"shizu_name"`
+		ShizuBio              *string `json:"shizu_bio"`
+		ShiqianzuName         *string `json:"shiqianzu_name"`
+		ShiqianzuPlace        *string `json:"shiqianzu_place"`
+		TotemImage            *string `json:"totem_image"`
+		TotemStyle            *string `json:"totem_style"`
+		TotemFontSize         *int    `json:"totem_font_size"`
+		DiejiShowSisters      *bool   `json:"dieji_show_sisters"`
+		ChuizhuShowDaughters  *bool   `json:"chuizhu_show_daughters"`
+		SpouseShowName        *bool   `json:"spouse_show_name"`
+		MotherDefault         *bool   `json:"mother_default"`
+		DateDisplayMode       *string `json:"date_display_mode"`
+		DateDisplayLunar      *bool   `json:"date_display_lunar"` // 兼容旧客户端（true→lunar，false→auto）
+		AllowForeignSurname   *bool   `json:"allow_foreign_surname"`
+		RuzhuiHangFatherInLaw *bool   `json:"ruzhui_hang_father_in_law"`
+		AdoptionDualHang      *bool   `json:"adoption_dual_hang"`
 		// 固定初始密码：开关 + 固定密码（password 输入；空串=清除；至少 6 位）
 		UseFixedInitialPassword *bool   `json:"use_fixed_initial_password"`
 		FixedInitialPassword    *string `json:"fixed_initial_password"`
@@ -450,6 +474,22 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 			v = "1"
 		}
 		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('allow_foreign_surname', ?)`, v)
+	}
+	// 入赘挂岳父 / 过继双挂显示开关（不传则保持原值，默认开）
+	for _, sw := range []struct {
+		key string
+		val *bool
+	}{
+		{"ruzhui_hang_father_in_law", body.RuzhuiHangFatherInLaw},
+		{"adoption_dual_hang", body.AdoptionDualHang},
+	} {
+		if sw.val != nil {
+			v := "0"
+			if *sw.val {
+				v = "1"
+			}
+			h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`, sw.key, v)
+		}
 	}
 	// 固定初始密码密码本体：提交了就校验并落库（空串 = 清空，回落随机/姓名派生）；不回显明文
 	if body.FixedInitialPassword != nil {

@@ -172,6 +172,8 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			showDaughters = v != "0"
 		}
 	}
+	// 家族设置：过继双挂（默认开；关=本人只挂承嗣父、生父下不挂出继副本）
+	dualHang := AdoptionDualHang(h.DB)
 	// 家族设置：日期显示口径三态（auto 按各人记录 / solar 全公历 / lunar 全农历，只影响显示）
 	dateDisplayMode := DateDisplayMode(h.DB)
 	// 本族姓：行传/垂珠体传统上只写「名」（姓是共用的）。外姓成员若也只写名，
@@ -411,10 +413,10 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			}
 		}
 	}
-	// 兼祧承嗣子登记到每位「嗣父」名下（五世图显示用；本人仍只挂第一位嗣父，不重复建树）
+	// 兼祧承嗣子登记到每位「嗣父」名下（双挂关时不登记，只挂主嗣父一边）（五世图显示用；本人仍只挂第一位嗣父，不重复建树）
 	for memberID, ads := range adoptMap {
 		m := byID[memberID]
-		if m == nil || !m.jianTiao || m.gender == 2 {
+		if !dualHang || m == nil || !m.jianTiao || m.gender == 2 {
 			continue
 		}
 		for _, a := range ads {
@@ -531,6 +533,9 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			// 承嗣父那边只要正常的详细资料，不再重复写出继说明；
 			// 但若同时有「嗣祖」关系，保留嗣孙说明（两个承嗣关系都要能看到）。
 			n.adopt = zuAdoptionText(n, adoptMap[id])
+			if !dualHang {
+				continue // 双挂关：只挂承嗣父一边，生父下不放出继副本
+			}
 			// 生父下放副本：叶子、标「出继」
 			cp := *n
 			cp.children = nil

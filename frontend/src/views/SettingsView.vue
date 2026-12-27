@@ -17,6 +17,20 @@
             切换回关不会改动已有外姓成员的数据。
           </span>
         </el-form-item>
+        <el-form-item label="入赘显示">
+          <el-switch v-model="form.ruzhui_hang_father_in_law" active-text="入赘女婿挂岳父名下" />
+          <span class="form-hint">
+            默认开。开：世系图里入赘（含疑似入赘）女婿挂到岳父下方，子女顺着往下排。
+            关：女婿独立成根（入赘标记保留）。只影响显示，不改数据。
+          </span>
+        </el-form-item>
+        <el-form-item label="过继显示">
+          <el-switch v-model="form.adoption_dual_hang" active-text="过继双挂（生父、嗣父下都显示）" />
+          <span class="form-hint">
+            默认开。开：过继子本人挂嗣父/养父，生父下另挂「出继」副本，兼祧在每位嗣父下都挂。
+            关：只挂嗣父/养父一边。树图与垂珠/牒记谱书都受此开关控制，只影响显示。
+          </span>
+        </el-form-item>
         <el-form-item label="初始密码">
           <div class="initpw-box">
             <el-switch v-model="form.use_fixed_initial_password" active-text="使用固定初始密码（关 = 随机 / 姓名派生）" />
@@ -377,7 +391,9 @@ const form = reactive({
   date_display_mode: 'auto',     // 日期显示口径：auto=按各自记录历法 / solar=全部阳历 / lunar=全部农历（只改显示不改库）
   xiuci: '重修',                 // 修次：創修/初修/二修/三修/四修/五修/重修/續修（或自定义）
   title_with_xiuci: false,       // 题名含修次（默认不勾）→「李氏創修族譜」
-  allow_foreign_surname: false,  // 外姓入谱（外姓同宗）：默认关；开=成员可用非本族姓氏且可改
+  allow_foreign_surname: false,
+  ruzhui_hang_father_in_law: true, // 入赘挂岳父显示：默认开
+  adoption_dual_hang: true,        // 过继双挂显示：默认开  // 外姓入谱（外姓同宗）：默认关；开=成员可用非本族姓氏且可改
   use_fixed_initial_password: false,  // 固定初始密码开关（默认关）；开=建号/重置用固定密码
   fixed_initial_password: '',         // 固定初始密码（password 输入；接口不回显，留空=沿用已存的）
   fixed_initial_password_set: false   // 接口只回「是否已设置」，不回明文
@@ -670,6 +686,8 @@ onMounted(async () => {
     form.mother_default = !!data.mother_default
     form.date_display_mode = data.date_display_mode || (data.date_display_lunar ? 'lunar' : 'auto')
     form.allow_foreign_surname = !!data.allow_foreign_surname
+    form.ruzhui_hang_father_in_law = data.ruzhui_hang_father_in_law !== false
+    form.adoption_dual_hang = data.adoption_dual_hang !== false
     form.use_fixed_initial_password = !!data.use_fixed_initial_password
     form.fixed_initial_password_set = !!data.fixed_initial_password_set
     form.fixed_initial_password = ''   // 接口不回显明文：只显示「是否已设置」
@@ -743,6 +761,8 @@ async function saveSettings() {
     mother_default: form.mother_default,
     date_display_mode: form.date_display_mode,
     allow_foreign_surname: form.allow_foreign_surname,
+    ruzhui_hang_father_in_law: form.ruzhui_hang_father_in_law,
+    adoption_dual_hang: form.adoption_dual_hang,
     use_fixed_initial_password: form.use_fixed_initial_password,
     xiuci: form.xiuci,
     title_with_xiuci: form.title_with_xiuci
