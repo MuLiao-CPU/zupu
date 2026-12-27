@@ -1,60 +1,81 @@
 <template>
   <div class="lineage-filter">
     <div class="lf-block" :class="{ active: appliedGen }">
-      <div class="lf-title">① 世代范围</div>
+      <div class="lf-title">① 世代范围<span v-if="visibleCount !== null" class="lf-count">当前显示 {{ visibleCount }} 人</span></div>
       <div class="lf-row">
-      <el-select v-model="genFrom" size="small" clearable placeholder="起世（不限）" style="width:118px">
-        <el-option v-for="o in genOptions" :key="o.value" :label="o.label" :value="o.value" />
-      </el-select>
-      <span class="lf-sep">—</span>
-      <el-select v-model="genTo" size="small" clearable placeholder="止世（不限）" style="width:118px">
-        <el-option v-for="o in genOptions" :key="o.value" :label="o.label" :value="o.value" />
-      </el-select>
-      <el-button size="small" :type="genDirty ? 'primary' : 'default'" @click="confirmGen">确认</el-button>
-      <el-button size="small" plain @click="clearGen">清除</el-button>
-      <span v-if="visibleCount !== null" class="lf-count">当前显示 {{ visibleCount }} 人</span>
-      <el-button size="small" type="danger" plain @click="clearAll">清除全部筛选</el-button>
-    </div></div>
+        <el-select v-model="genFrom" size="small" clearable placeholder="起世（不限）" class="lf-grow">
+          <el-option v-for="o in genOptions" :key="o.value" :label="o.label" :value="o.value" />
+        </el-select>
+        <span class="lf-sep">—</span>
+        <el-select v-model="genTo" size="small" clearable placeholder="止世（不限）" class="lf-grow">
+          <el-option v-for="o in genOptions" :key="o.value" :label="o.label" :value="o.value" />
+        </el-select>
+      </div>
+      <div class="lf-row lf-actions-row">
+        <el-button size="small" type="danger" plain @click="clearAll">清除全部筛选</el-button>
+        <span class="lf-actions">
+          <el-button size="small" :type="genDirty ? 'primary' : 'default'" @click="confirmGen">确认</el-button>
+          <el-button size="small" plain @click="clearGen">清除</el-button>
+        </span>
+      </div>
+    </div>
     <div class="lf-block" :class="{ active: appliedNeighborhood }">
-      <div class="lf-title">② 选人 · 前后辈 · 上行线</div>
+      <div class="lf-title">② 选人 · 前后辈 · 上行线<span class="lf-hint">上行线自动变红</span></div>
       <div class="lf-row">
-      <el-select v-model="focusId" size="small" filterable clearable placeholder="输入姓名搜索选人" style="width:280px;max-width:70vw">
-        <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
-      </el-select>
-      <span class="lf-sep">上行线自动变红；前后辈 上</span>
-      <el-input-number v-model="up" size="small" :min="0" :max="50" controls-position="right" style="width:84px" />
-      <span class="lf-sep">辈 下</span>
-      <el-input-number v-model="down" size="small" :min="0" :max="50" controls-position="right" style="width:84px" />
-      <span class="lf-sep">辈</span>
-      <el-button size="small" :type="neighborhoodDirty ? 'primary' : 'default'" :disabled="!focusId" @click="confirmNeighborhood">确认</el-button>
-      <el-button size="small" plain @click="clearNeighborhood">清除</el-button>
-      <span v-if="appliedNeighborhood" class="lf-applied">已生效：只显示前后辈 {{ neighborhoodCount }} 人</span>
-    </div></div>
+        <el-select v-model="focusId" size="small" filterable clearable placeholder="输入姓名搜索选人" class="lf-grow">
+          <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
+        </el-select>
+      </div>
+      <div class="lf-row lf-actions-row">
+        <span class="lf-gens">
+          <span class="lf-sep">上</span>
+          <el-input-number v-model="up" size="small" :min="0" :max="50" controls-position="right" class="lf-num" />
+          <span class="lf-sep">辈&nbsp;&nbsp;下</span>
+          <el-input-number v-model="down" size="small" :min="0" :max="50" controls-position="right" class="lf-num" />
+          <span class="lf-sep">辈</span>
+        </span>
+        <span class="lf-actions">
+          <el-button size="small" :type="neighborhoodDirty ? 'primary' : 'default'" :disabled="!focusId" @click="confirmNeighborhood">确认</el-button>
+          <el-button size="small" plain @click="clearNeighborhood">清除</el-button>
+        </span>
+      </div>
+      <div v-if="appliedNeighborhood" class="lf-applied">已生效：只显示前后辈 {{ neighborhoodCount }} 人</div>
+    </div>
     <div class="lf-block" :class="{ active: appliedRelation }">
       <div class="lf-title">③ 两人关系（称谓）</div>
       <div class="lf-row">
-      <el-select v-model="personA" size="small" filterable clearable placeholder="甲：输入姓名" style="width:250px;max-width:60vw">
-        <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
-      </el-select>
-      <el-select v-model="personB" size="small" filterable clearable placeholder="乙：输入姓名" style="width:250px;max-width:60vw">
-        <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
-      </el-select>
-      <el-button size="small" :type="relationDirty ? 'primary' : 'default'" :disabled="!personA || !personB" @click="confirmRelation">确认</el-button>
-      <el-button size="small" plain @click="clearRelation">清除</el-button>
-      <span v-if="appliedRelation" class="lf-applied">已生效：只显示关系路径 {{ relationPathCount }} 人</span>
-      <span v-if="relation" class="lf-relation">{{ relation }}</span>
-    </div></div>
+        <el-select v-model="personA" size="small" filterable clearable placeholder="甲：输入姓名" class="lf-grow">
+          <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
+        </el-select>
+        <el-select v-model="personB" size="small" filterable clearable placeholder="乙：输入姓名" class="lf-grow">
+          <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
+        </el-select>
+      </div>
+      <div class="lf-row lf-actions-row">
+        <span v-if="appliedRelation" class="lf-applied">已生效：只显示关系路径 {{ relationPathCount }} 人</span>
+        <span class="lf-actions">
+          <el-button size="small" :type="relationDirty ? 'primary' : 'default'" :disabled="!personA || !personB" @click="confirmRelation">确认</el-button>
+          <el-button size="small" plain @click="clearRelation">清除</el-button>
+        </span>
+      </div>
+      <div v-if="relation" class="lf-relation">{{ relation }}</div>
+    </div>
     <div class="lf-block" :class="{ active: kinMode }">
       <div class="lf-title">④ 五服 / 九族</div>
       <div class="lf-row">
-      <el-select v-model="kinFocusId" size="small" filterable clearable placeholder="输入姓名搜索选人" style="width:280px;max-width:70vw">
-        <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
-      </el-select>
-      <el-button size="small" :type="kinMode === 'wufu' ? 'primary' : 'default'" :disabled="!kinFocusId" @click="toggleKin('wufu')">五服{{ kinMode === 'wufu' ? ' ✓' : '' }}</el-button>
-      <el-button size="small" :type="kinMode === 'jiuzu' ? 'success' : 'default'" :disabled="!kinFocusId" @click="toggleKin('jiuzu')">九族{{ kinMode === 'jiuzu' ? ' ✓' : '' }}</el-button>
-      <span v-if="!kinFocusId" class="lf-sep">先选人，再点五服/九族</span>
-      <span v-else-if="kinMode" :class="kinMode === 'jiuzu' ? 'lf-jiuzu' : 'lf-wufu'">{{ kinMode === 'jiuzu' ? '九族' : '五服' }}内共 {{ kinCount }} 人（只显示范围内+本人，已加背景色；再按一次取消）</span>
-    </div></div>
+        <el-select v-model="kinFocusId" size="small" filterable clearable placeholder="输入姓名搜索选人" class="lf-grow">
+          <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
+        </el-select>
+      </div>
+      <div class="lf-row lf-actions-row">
+        <span class="lf-actions lf-actions-left">
+          <el-button size="small" :type="kinMode === 'wufu' ? 'primary' : 'default'" :disabled="!kinFocusId" @click="toggleKin('wufu')">五服{{ kinMode === 'wufu' ? ' ✓' : '' }}</el-button>
+          <el-button size="small" :type="kinMode === 'jiuzu' ? 'success' : 'default'" :disabled="!kinFocusId" @click="toggleKin('jiuzu')">九族{{ kinMode === 'jiuzu' ? ' ✓' : '' }}</el-button>
+        </span>
+        <span v-if="!kinFocusId" class="lf-sep">先选人，再点五服/九族</span>
+      </div>
+      <div v-if="kinFocusId && kinMode" :class="kinMode === 'jiuzu' ? 'lf-jiuzu' : 'lf-wufu'">{{ kinMode === 'jiuzu' ? '九族' : '五服' }}内共 {{ kinCount }} 人（只显示范围内+本人，已加背景色；再按一次取消）</div>
+    </div>
   </div>
 </template>
 
@@ -208,15 +229,23 @@ function clearAll() {
 
 <style scoped>
 .lineage-filter { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; margin-bottom: 10px; font-size: 13px; }
-.lf-block { border: 1.5px solid #e0d2ba; border-radius: 10px; background: #fffdf7; padding: 8px 12px 10px; }
+.lf-block { display: flex; flex-direction: column; gap: 7px; border: 1.5px solid #e0d2ba; border-radius: 10px; background: #fffdf7; padding: 8px 12px 10px; }
 .lf-block.active { border-color: #c0392b; background: #fdf3ec; box-shadow: 0 0 0 2px rgba(192,57,43,.15); }
-.lf-title { font-weight: 700; color: #8c5a3c; margin-bottom: 6px; font-size: 13px; }
+.lf-title { display: flex; align-items: baseline; gap: 8px; font-weight: 700; color: #8c5a3c; font-size: 13px; line-height: 20px; }
 .lf-block.active .lf-title { color: #c0392b; }
+.lf-hint { color: #b09a80; font-size: 11px; font-weight: 400; }
 .lf-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.lf-sep { color: #999; font-size: 12px; }
-.lf-relation { color: #8c2b1e; font-weight: 600; }
+.lf-grow { flex: 1 1 0; min-width: 110px; }
+.lf-actions-row { min-height: 24px; }
+.lf-actions { display: inline-flex; gap: 6px; margin-left: auto; }
+.lf-actions-left { margin-left: 0; }
+.lf-actions .el-button, .lf-actions-row > .el-button { margin-left: 0; }
+.lf-gens { display: inline-flex; align-items: center; gap: 5px; flex-wrap: nowrap; }
+.lf-num { width: 78px; }
+.lf-sep { color: #999; font-size: 12px; white-space: nowrap; }
+.lf-relation { color: #8c2b1e; font-weight: 600; line-height: 1.5; }
 .lf-count { color: #b35c00; font-weight: 600; font-size: 12px; }
 .lf-applied { color: #c0392b; font-weight: 600; font-size: 12px; }
-.lf-wufu { color: #b35c00; font-weight: 600; }
-.lf-jiuzu { color: #1e7d4f; font-weight: 600; }
+.lf-wufu { color: #b35c00; font-weight: 600; font-size: 12px; line-height: 1.5; }
+.lf-jiuzu { color: #1e7d4f; font-weight: 600; font-size: 12px; line-height: 1.5; }
 </style>
