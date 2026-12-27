@@ -38,15 +38,19 @@ type Member struct {
 	MotherSpouseName  string             `json:"mother_spouse_name"`
 	ClanType          string             `json:"clan_type"`
 	RecordType        string             `json:"record_type"`
-	FosterFatherID    int64              `json:"foster_father_id"`           // 兼容旧逻辑：= 第一个「嗣父」的成员 id（图谱「出」标记/谱书仍读它）
-	BirthFatherText   string             `json:"birth_father_text"`          // 入继：生父在谱外时的文本（如「城东王氏 王某某」）
-	Adoptions         []Adoption         `json:"adoptions"`                  // 过继/收养关系（嗣父/养父，可多个；兼祧＝多个嗣父）
-	AdoptFatherID     int64              `json:"adopt_father_id"`            // 承嗣父（首个「嗣父」，没有则「养父」）——树图双向挂载用
-	AdoptKind         string             `json:"adopt_kind"`                 // 承嗣关系：「嗣父」/「养父」
-	ChildAdoptKind    string             `json:"child_adopt_kind,omitempty"` // 只读（子女列表）：与列表主人的承嗣关系「嗣父」/「养父」/「嗣母」/「养母」，亲生已出继为「出继」
-	SonID             int64              `json:"son_id"`                     // 外纪：选儿子联动，非DB字段
-	AccountPassword   string             `json:"account_password,omitempty"` // 新增成员时按姓名算出的初始密码（非DB字段，仅在创建响应里返回；账号在首次登录时才建）
-	BirthCalendar     string             `json:"birth_calendar"`             // "solar" or "lunar"：录入/显示口径
+	FosterFatherID    int64              `json:"foster_father_id"`             // 兼容旧逻辑：= 第一个「嗣父」的成员 id（图谱「出」标记/谱书仍读它）
+	BirthFatherText   string             `json:"birth_father_text"`            // 入继：生父在谱外时的文本（如「城东王氏 王某某」）
+	Adoptions         []Adoption         `json:"adoptions"`                    // 过继/收养关系（嗣父/养父，可多个；兼祧＝多个嗣父）
+	AdoptFatherID     int64              `json:"adopt_father_id"`              // 承嗣父（首个「嗣父」，没有则「养父」）——树图双向挂载用
+	AdoptKind         string             `json:"adopt_kind"`                   // 承嗣关系：「嗣父」/「养父」
+	ChildAdoptKind    string             `json:"child_adopt_kind,omitempty"`   // 只读（子女列表）：与列表主人的承嗣关系「嗣父」/「养父」/「嗣母」/「养母」，亲生已出继为「出继」
+	ChildMotherLabel  string             `json:"child_mother_label,omitempty"` // 只读（子女列表）：母亲称呼 生母/嗣母/养母（查询时推导，不写库）
+	ChildMotherName   string             `json:"child_mother_name,omitempty"`
+	ChildMotherID     int64              `json:"child_mother_member_id,omitempty"` // 母亲为族内成员时直达成员页（一人一页）
+	ChildMotherSpouse int64              `json:"child_mother_spouse_id,omitempty"` // 母亲只有配偶记录时跳配偶页
+	SonID             int64              `json:"son_id"`                           // 外纪：选儿子联动，非DB字段
+	AccountPassword   string             `json:"account_password,omitempty"`       // 新增成员时按姓名算出的初始密码（非DB字段，仅在创建响应里返回；账号在首次登录时才建）
+	BirthCalendar     string             `json:"birth_calendar"`                   // "solar" or "lunar"：录入/显示口径
 	BirthGregorian    string             `json:"birth_gregorian"`
 	BirthLunar        string             `json:"birth_lunar"`
 	BirthGanzhi       string             `json:"birth_ganzhi"`

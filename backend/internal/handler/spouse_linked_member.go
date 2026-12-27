@@ -31,6 +31,8 @@ type spouseChild struct {
 	// 归属口径：explicit=生母记录明确指向本配偶/关联成员；
 	// inferred=未记生母、按所属成员唯一配偶推定（单配偶家庭）。
 	Attribution string `json:"attribution"`
+	// 过继关系（相对本配偶）：嗣父/嗣母/养父/养母；亲生为空
+	AdoptKind string `json:"adopt_kind,omitempty"`
 	// 子女的配偶（儿媳/女婿）：夫妻互链一环，点进其配偶页
 	Spouses []spouseRelationPerson `json:"spouses"`
 }
@@ -44,6 +46,7 @@ type spouseRelationPerson struct {
 	Name       string `json:"name"`
 	Gender     int    `json:"gender"`
 	Generation int    `json:"generation"`
+	Note       string `json:"note,omitempty"` // 如「唯一配偶推定」
 }
 
 // spouseDetailResponse GET /api/spouses/:id 的响应：配偶记录本身（含
@@ -59,7 +62,10 @@ type spouseDetailResponse struct {
 	// 关联关系：谱外配偶本人只有姓名，关系全靠这几项撑起页面——
 	// 配偶成员（丈夫/妻子）、其父母（公婆/岳父母），均可跳转。
 	OwnerMember  *spouseRelationPerson  `json:"owner_member"`  // 所属成员（丈夫/妻子）
-	OwnerParents []spouseRelationPerson `json:"owner_parents"` // 所属成员的父母
+	OwnerParents []spouseRelationPerson `json:"owner_parents"` // 所属成员的父母（公婆/岳父母）
+	// 已关联族内成员时本人的父母/兄弟姐妹（与成员页一致；如张小梅页父张老福、母赵氏）
+	LinkedParents  []spouseRelationPerson `json:"linked_parents"`
+	LinkedSiblings []spouseRelationPerson `json:"linked_siblings"`
 	// 所属成员多位配偶时未记生母的子女：不硬分给某一位，单列待核定。
 	ChildrenMotherUnrecorded []spouseChild `json:"children_mother_unrecorded"`
 }
@@ -239,6 +245,79 @@ func spouseChildrenOf(db *sql.DB, s *Spouse, ownerName string, linkedID int64) (
 			scan(qu.q, qu.args, "unrecorded", &unrecorded)
 		}
 	}
+	// 嗣子/义子：过继挂嗣父或嗣母一侧，另一侧配偶自动带出。
+	// 本配偶的人 = linked 成员（族内）或配偶记录本身（谱外）；对方 = 所属成员。
+	// 小兰式形态：过继只挂嗣父李大山、母亲未记，张小梅（唯一配偶）页与
+	// 李大山配偶记录页都应看到嗣女小兰。开关关且生亲同侧已知时不列（与成员页一致）。
+	{
+		dualHang := AdoptionDualHang(db)
+		personIDs := map[int64]bool{}
+		if linkedID > 0 {
+			personIDs[linkedID] = true
+		}
+		rows, err := db.Query(`SELECT a.member_id, COALESCE(a.kind,'嗣父'), COALESCE(a.father_id,0),
+			COALESCE(a.mother_id,0), COALESCE(a.mother_spouse_id,0), COALESCE(ms.linked_member_id,0),
+			ch.surname, ch.given_name, ch.name, ch.gender, ch.generation,
+			COALESCE(ch.father_id,0), COALESCE(ch.mother_id,0), COALESCE(ch.mother_spouse_id,0)
+			FROM member_adoptions a JOIN members ch ON ch.id = a.member_id
+			LEFT JOIN spouses ms ON ms.id = a.mother_spouse_id
+			WHERE COALESCE(a.kind,'嗣父') IN ('嗣父','养父')
+			ORDER BY ch.gender DESC, ch.id`)
+		if err == nil {
+			for rows.Next() {
+				var ch spouseChild
+				var kind string
+				var aFather, aMother, aMotherSpouse, aMotherLinked int64
+				if rows.Scan(&ch.ID, &kind, &aFather, &aMother, &aMotherSpouse, &aMotherLinked,
+					&ch.Surname, &ch.GivenName, &ch.Name, &ch.Gender, &ch.Generation,
+					&ch.FatherID, &ch.MotherID, &ch.MotherSpouseID) != nil {
+					continue
+				}
+				motherLabel := "嗣母"
+				if kind == "养父" {
+					motherLabel = "养母"
+				}
+				rel := ""
+				switch {
+				case personIDs[aFather]:
+					rel = kind
+				case personIDs[aMother] || personIDs[aMotherLinked] || aMotherSpouse == s.ID:
+					rel = motherLabel
+				case aFather == s.MemberID && aMother == 0 && aMotherSpouse == 0 &&
+					(linkedID > 0 && isSoleSpousePerson(db, linkedID, s.MemberID) ||
+						linkedID == 0 && spouseCount == 1):
+					// 只挂嗣父一侧：唯一配偶自动带出为嗣母
+					rel = motherLabel
+				case (aMother == s.MemberID || aMotherLinked == s.MemberID) && aFather == 0 &&
+					linkedID > 0 && isSoleSpousePerson(db, linkedID, s.MemberID):
+					rel = kind
+				}
+				if rel == "" {
+					continue
+				}
+				if !dualHang {
+					bioKnown := (rel == "嗣父" || rel == "养父") && ch.FatherID != 0 ||
+						(rel == "嗣母" || rel == "养母") && (ch.MotherID != 0 || ch.MotherSpouseID != 0)
+					if bioKnown {
+						continue
+					}
+				}
+				if seen[ch.ID] {
+					for i := range children {
+						if children[i].ID == ch.ID && children[i].AdoptKind == "" {
+							children[i].AdoptKind = rel
+						}
+					}
+					continue
+				}
+				seen[ch.ID] = true
+				ch.Attribution = "explicit"
+				ch.AdoptKind = rel
+				children = append(children, ch)
+			}
+			rows.Close()
+		}
+	}
 	// 儿媳/女婿：子女名下的配偶记录，称呼按子女性别（子之妻=儿媳，
 	// 女之夫=女婿），链接到其配偶页，夫妻互链闭环。
 	fillChildSpouses(db, children)
@@ -341,4 +420,96 @@ func spouseOwnerRelations(db *sql.DB, s *Spouse) (*spouseRelationPerson, []spous
 		}
 	}
 	return owner, parents
+}
+
+// linkedMemberRelations 已关联族内成员时本人的父母与兄弟姐妹（与成员页
+// 一致，查询时拉取）：父亲/母亲（母亲未记时按父亲唯一配偶推定并标注）、
+// 哥哥/弟弟/姐姐/妹妹（同父或同母，按 id 先后分长幼）。
+func linkedMemberRelations(db *sql.DB, linkedID int64) ([]spouseRelationPerson, []spouseRelationPerson) {
+	parents := []spouseRelationPerson{}
+	siblings := []spouseRelationPerson{}
+	if linkedID <= 0 {
+		return parents, siblings
+	}
+	var fatherID, motherID, motherSpouseID int64
+	if db.QueryRow(`SELECT COALESCE(father_id,0), COALESCE(mother_id,0), COALESCE(mother_spouse_id,0)
+		FROM members WHERE id = ?`, linkedID).Scan(&fatherID, &motherID, &motherSpouseID) != nil {
+		return parents, siblings
+	}
+	load := func(id int64, label, note string) {
+		var n, sn, gn string
+		var g, gen int
+		if db.QueryRow(`SELECT COALESCE(name,''), COALESCE(surname,''), COALESCE(given_name,''),
+			COALESCE(gender,0), COALESCE(generation,0) FROM members WHERE id = ?`, id).
+			Scan(&n, &sn, &gn, &g, &gen) == nil {
+			parents = append(parents, spouseRelationPerson{
+				ID: id, Kind: "member", Label: label, Note: note,
+				Name: personName(n, sn, gn), Gender: g, Generation: gen,
+			})
+		}
+	}
+	if fatherID > 0 {
+		load(fatherID, "父亲", "")
+	}
+	switch {
+	case motherID > 0:
+		load(motherID, "母亲", "")
+	case motherSpouseID > 0:
+		var linked int64
+		var n, sn, gn string
+		if db.QueryRow(`SELECT COALESCE(linked_member_id,0), COALESCE(name,''),
+			COALESCE(surname,''), COALESCE(given_name,'') FROM spouses WHERE id = ?`,
+			motherSpouseID).Scan(&linked, &n, &sn, &gn) == nil {
+			if linked > 0 {
+				load(linked, "母亲", "")
+			} else {
+				parents = append(parents, spouseRelationPerson{
+					ID: motherSpouseID, Kind: "spouse", Label: "母亲",
+					Name: personName(n, sn, gn), Gender: 2,
+				})
+			}
+		}
+	case fatherID > 0:
+		if mid, sid, name := soleSpouseOf(db, fatherID); mid > 0 {
+			load(mid, "母亲", "唯一配偶推定")
+		} else if sid > 0 {
+			parents = append(parents, spouseRelationPerson{
+				ID: sid, Kind: "spouse", Label: "母亲", Note: "唯一配偶推定",
+				Name: name, Gender: 2,
+			})
+		}
+	}
+	if fatherID > 0 || motherID > 0 {
+		rows, err := db.Query(`SELECT id, COALESCE(name,''), COALESCE(surname,''),
+			COALESCE(given_name,''), COALESCE(gender,0), COALESCE(generation,0)
+			FROM members WHERE id != ? AND ((? > 0 AND father_id = ?) OR (? > 0 AND mother_id = ?))
+			ORDER BY id`, linkedID, fatherID, fatherID, motherID, motherID)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var p spouseRelationPerson
+				var sn, gn string
+				if rows.Scan(&p.ID, &p.Name, &sn, &gn, &p.Gender, &p.Generation) != nil {
+					continue
+				}
+				p.Kind = "member"
+				p.Name = personName(p.Name, sn, gn)
+				elder := p.ID < linkedID
+				switch {
+				case p.Gender == 1 && elder:
+					p.Label = "哥哥"
+				case p.Gender == 1:
+					p.Label = "弟弟"
+				case p.Gender == 2 && elder:
+					p.Label = "姐姐"
+				case p.Gender == 2:
+					p.Label = "妹妹"
+				default:
+					p.Label = "兄弟姐妹"
+				}
+				siblings = append(siblings, p)
+			}
+		}
+	}
+	return parents, siblings
 }
