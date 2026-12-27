@@ -135,9 +135,6 @@ func (h *SpouseHandler) GetAll(c *gin.Context) {
 	c.JSON(http.StatusOK, list)
 }
 
-// fillSpouseChildrenCounts 子女数（配偶列表页显示关联关系）：生母配偶
-// 记录指向本配偶，或关联成员为生母/与所属成员为父母组合。单配偶未记
-// 生母子女已由 BackfillChildMotherSpouse 归位到 mother_spouse_id。
 func fillSpouseChildrenCounts(db *sql.DB, list []Spouse) {
 	if len(list) == 0 {
 		return
@@ -146,6 +143,11 @@ func fillSpouseChildrenCounts(db *sql.DB, list []Spouse) {
 		LEFT JOIN members ch ON ch.mother_spouse_id = s.id
 			OR (s.linked_member_id > 0 AND ch.mother_id = s.linked_member_id)
 			OR (s.linked_member_id > 0 AND ch.father_id = s.linked_member_id AND ch.mother_id = s.member_id)
+			OR (COALESCE(ch.mother_id,0) = 0 AND COALESCE(ch.mother_spouse_id,0) = 0
+				AND ch.father_id = s.member_id
+				AND (SELECT COUNT(*) FROM spouses s2 WHERE s2.member_id = s.member_id) = 1)
+			OR (ch.mother_id = s.member_id AND COALESCE(ch.father_id,0) = 0
+				AND (SELECT COUNT(*) FROM spouses s3 WHERE s3.member_id = s.member_id) = 1)
 		GROUP BY s.id`)
 	if err != nil {
 		return
@@ -302,8 +304,6 @@ func (h *SpouseHandler) applyCreate(s *Spouse, changedBy int, changedByName stri
 	// 前端提交的 linked_member_id 不直接入库，一律按互证规则认定。
 	s.LinkedMemberID = 0
 	dbpkg.BackfillSpouseLinkedMembers(tx)
-	// 新增配偶后若该成员仅此一位配偶，其未记生母的子女归此配偶名下
-	dbpkg.BackfillChildMotherSpouse(tx)
 	if err := tx.QueryRow(`SELECT COALESCE(sort_order,0), COALESCE(linked_member_id,0) FROM spouses WHERE id = ?`, id).
 		Scan(&s.SortOrder, &s.LinkedMemberID); err != nil {
 		return nil, err

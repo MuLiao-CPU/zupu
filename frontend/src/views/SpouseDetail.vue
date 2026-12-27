@@ -144,16 +144,20 @@
         <el-card class="section">
           <template #header><span>子女（{{ children.length }}）</span></template>
           <div class="child-item" v-for="ch in children" :key="ch.id">
+            <span class="rel-label">{{ ch.gender === 1 ? '儿子' : ch.gender === 2 ? '女儿' : '子女' }}</span>
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
-            <span class="child-sub">{{ genderText(ch.gender) }} · 第{{ ch.generation }}世<el-tag v-if="ch.attribution === 'inferred'" size="small" type="info" effect="plain" style="margin-left:6px">唯一配偶推定</el-tag></span>
+            <span class="child-sub">第{{ ch.generation }}世<el-tag v-if="ch.attribution === 'inferred'" size="small" type="info" effect="plain" style="margin-left:6px">唯一配偶推定</el-tag></span>
+            <span v-for="sp in (ch.spouses || [])" :key="sp.id" class="inlaw">{{ sp.label }} <router-link :to="`/spouse/${sp.id}`" class="child-link">{{ sp.name }}</router-link></span>
           </div>
           <el-empty v-if="!children.length" description="暂无子女" :image-size="40" />
           <p class="rel-note" v-if="children.length">归属口径：生母有记录的按记录归；{{ ownerLabel }}仅一位配偶时，未记生母的子女归该配偶名下。</p>
           <template v-if="childrenUnrecorded.length">
             <div class="unrecorded-head">{{ ownerLabel }}的子女 · 生母未记（{{ childrenUnrecorded.length }}）</div>
             <div class="child-item" v-for="ch in childrenUnrecorded" :key="'u' + ch.id">
+              <span class="rel-label">{{ ch.gender === 1 ? '儿子' : ch.gender === 2 ? '女儿' : '子女' }}</span>
               <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
-              <span class="child-sub">{{ genderText(ch.gender) }} · 第{{ ch.generation }}世</span>
+              <span class="child-sub">第{{ ch.generation }}世</span>
+              <span v-for="sp in (ch.spouses || [])" :key="sp.id" class="inlaw">{{ sp.label }} <router-link :to="`/spouse/${sp.id}`" class="child-link">{{ sp.name }}</router-link></span>
             </div>
             <p class="rel-note">{{ ownerLabel }}有多位配偶，这些子女未记生母，未归到具体配偶名下，核定后在子女资料里补生母即可归位。</p>
           </template>
@@ -936,7 +940,8 @@ async function spouseDeathConvertDate() {
 .info-item em { color: #8c5a3c; font-style: normal; margin-left: 6px; font-size: 12px; }
 .clickable { color: #3a3226; cursor: pointer; text-decoration: underline; text-decoration-style: dotted; }
 .clickable:hover { color: #8c5a3c; }
-.child-item { padding: 6px 0; border-bottom: 1px solid #f0ebe0; display: flex; justify-content: space-between; align-items: center; }
+.child-item { padding: 6px 0; border-bottom: 1px solid #f0ebe0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.inlaw { font-size: 12px; color: #8c5a3c; }
 .child-link { color: #3a3226; text-decoration: none; font-weight: 500; }
 .child-link:hover { color: #8c5a3c; }
 .child-sub { font-size: 12px; color: #8c5a3c; }

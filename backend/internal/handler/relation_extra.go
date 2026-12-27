@@ -45,7 +45,14 @@ type kinNode struct {
 	birthYear      int
 	recordType     string // 内纪/外纪
 	spType         string // 配偶类型：正配/继配/侧室
-	spouses        []*kinNode
+	linkedID       int64  // 配偶记录本人若是族内成员，指向其 members.id（夫妻互链）
+	// 过继：fatherID/motherID 已改承嗣父一系（继子随父），生父母另存，
+	// 亲属区双显生父/生母与嗣父/嗣母（开关关时只生父侧，见 collectKinDual）
+	birthFatherID       int64
+	birthMotherID       int64
+	birthMotherSpouseID int64
+	adoptKind           string // 嗣父/养父…，空=未过继
+	spouses             []*kinNode
 }
 
 // key 去重键：族内成员按 member_id，配偶按 spouse_id
@@ -55,6 +62,10 @@ func (n *kinNode) key() string {
 	}
 	if n.id > 0 {
 		return "m:" + strconv.FormatInt(n.id, 10)
+	}
+	if n.linkedID > 0 {
+		// 配偶记录与本人成员记录是同一人：同键去重，不重复出现
+		return "m:" + strconv.FormatInt(n.linkedID, 10)
 	}
 	return "s:" + strconv.FormatInt(n.spouseID, 10)
 }
@@ -132,6 +143,8 @@ func buildKinIndex(db *sql.DB) *kinIndex {
 			if n == nil {
 				continue
 			}
+			n.birthFatherID, n.birthMotherID, n.birthMotherSpouseID = n.fatherID, n.motherID, n.motherSpouseID
+			n.adoptKind = r.kind
 			n.fatherID = r.fatherID
 			if r.motherID > 0 {
 				n.motherID = r.motherID
@@ -154,25 +167,40 @@ func buildKinIndex(db *sql.DB) *kinIndex {
 	}
 
 	// 配偶：spouses 表无性别列，按配偶（member）的相反性别推断；世代/内外纪随配偶
-	srows, err := db.Query(`SELECT id, member_id, surname, given_name, name, type, birth_gregorian FROM spouses ORDER BY member_id, ` + spouseOrderColumns)
+	srows, err := db.Query(`SELECT id, member_id, surname, given_name, name, type, birth_gregorian,
+		COALESCE(linked_member_id,0) FROM spouses ORDER BY member_id, ` + spouseOrderColumns)
 	if err == nil {
 		for srows.Next() {
 			s := &kinNode{}
 			var memberID int64
 			var birth string
-			if err := srows.Scan(&s.spouseID, &memberID, &s.surname, &s.givenName, &s.name, &s.spType, &birth); err != nil {
+			if err := srows.Scan(&s.spouseID, &memberID, &s.surname, &s.givenName, &s.name, &s.spType, &birth, &s.linkedID); err != nil {
 				continue
 			}
 			s.birthYear = kinBirthYear(birth)
 			idx.spouses[s.spouseID] = s
 			if p := idx.members[memberID]; p != nil {
 				s.gender = kinOppositeGender(p.gender)
+				if lm := idx.members[s.linkedID]; lm != nil && lm.gender != 0 {
+					s.gender = lm.gender // 本人成员记录性别为准
+				}
 				s.generation = p.generation
 				s.recordType = p.recordType
 				p.spouses = append(p.spouses, s)
 			}
 		}
 		srows.Close()
+	}
+
+	// 生母查询时推导（只改内存索引，不写库）：未记生母且生父（过继者为
+	// 嗣父）只有一位配偶记录 → 该配偶即母亲（单配偶无歧义；多配偶不硬分，
+	// 母亲保持未记）。存量数据零修改，亲属区母亲/外祖/兄弟姐妹随之完整。
+	for _, n := range idx.members {
+		if n.motherID == 0 && n.motherSpouseID == 0 && n.fatherID > 0 {
+			if f := idx.members[n.fatherID]; f != nil && f.gender != 2 && len(f.spouses) == 1 {
+				n.motherSpouseID = f.spouses[0].spouseID
+			}
+		}
 	}
 
 	// 父母 → 子女 反向索引（father_id 或 mother_id 命中；母亲为配偶条目时走 mother_spouse_id）
@@ -191,6 +219,17 @@ func buildKinIndex(db *sql.DB) *kinIndex {
 		}
 		if c.motherSpouseID > 0 {
 			idx.spouseKids[c.motherSpouseID] = append(idx.spouseKids[c.motherSpouseID], c)
+		}
+		if c.adoptKind != "" {
+			if c.birthFatherID > 0 && c.birthFatherID != c.fatherID {
+				idx.children[c.birthFatherID] = append(idx.children[c.birthFatherID], c)
+			}
+			if c.birthMotherID > 0 && c.birthMotherID != c.motherID {
+				idx.children[c.birthMotherID] = append(idx.children[c.birthMotherID], c)
+			}
+			if c.birthMotherSpouseID > 0 && c.birthMotherSpouseID != c.motherSpouseID {
+				idx.spouseKids[c.birthMotherSpouseID] = append(idx.spouseKids[c.birthMotherSpouseID], c)
+			}
 		}
 	}
 	return idx
@@ -299,6 +338,15 @@ func (idx *kinIndex) siblingsOf(n *kinNode) []*kinNode {
 func (idx *kinIndex) spouseMembers(self *kinNode) []*kinNode {
 	out := make([]*kinNode, 0, 2)
 	seen := map[int64]bool{}
+	// 配偶记录关联的族内成员（妻子/丈夫本人是成员）：无子女也成立
+	for _, sp := range self.spouses {
+		if sp.linkedID > 0 && sp.linkedID != self.id && !seen[sp.linkedID] {
+			seen[sp.linkedID] = true
+			if n := idx.members[sp.linkedID]; n != nil {
+				out = append(out, n)
+			}
+		}
+	}
 	for _, c := range idx.childrenOf(self) {
 		pid := c.motherID
 		if self.gender == 2 {
@@ -443,35 +491,56 @@ func addMaternalAncestor(self *kinNode, kc *kinCollector, n *kinNode, depth int,
 	}
 }
 
-// kinDescendantTitle 直系后代称谓：优先用 generation 差值校准，退回遍历层级
-func kinDescendantTitle(self, node *kinNode, depth int) (string, string) {
+// kinDescendantTitle 直系后代称谓：优先用 generation 差值校准，退回遍历层级。
+// outerDepth>0 表示血脉经女儿一系（该层为女儿）：孙称外孙、曾孙称外曾孙/
+// 曾外孙，不再一律称孙子（赘婿之子对岳父是外孙，与前端称谓同口径）。
+func kinDescendantTitle(self, node *kinNode, depth, outerDepth int) (string, string) {
 	d := depth
 	if self.generation > 0 && node.generation > 0 {
 		if gd := node.generation - self.generation; gd >= 1 && gd <= 4 {
 			d = gd
 		}
 	}
+	female := node.gender == 2
 	switch d {
 	case 1:
-		if node.gender == 2 {
+		if female {
 			return "子女", "女儿"
 		}
 		return "子女", "儿子"
 	case 2:
-		if node.gender == 2 {
+		if outerDepth > 0 {
+			if female {
+				return "外孙子女", "外孙女"
+			}
+			return "外孙子女", "外孙"
+		}
+		if female {
 			return "孙子女", "孙女"
 		}
 		return "孙子女", "孙子"
 	case 3:
-		if node.gender == 2 {
-			return "曾孙", "曾孙女"
+		base := "曾孙"
+		if outerDepth == 1 {
+			base = "外曾孙"
+		} else if outerDepth > 1 {
+			base = "曾外孙"
 		}
-		return "曾孙", "曾孙"
+		if female {
+			return base, base + "女"
+		}
+		return base, base
 	default:
-		if node.gender == 2 {
-			return "玄孙", "玄孙女"
+		base := "玄孙"
+		if outerDepth == 1 {
+			base = "外玄孙"
+		} else if outerDepth > 1 {
+			base = "玄外孙"
 		}
-		return "玄孙", "玄孙"
+		if female {
+			return base, base + "女"
+		}
+		return base, base
 	}
 }
 
@@ -535,9 +604,13 @@ func (kc *kinCollector) finish() map[string][]RelationInfo {
 
 	result := map[string][]RelationInfo{}
 	for _, e := range list {
+		memberID := e.node.id
+		if memberID == 0 {
+			memberID = e.node.linkedID // 配偶记录本人是族内成员：两页都可跳
+		}
 		result[e.group] = append(result[e.group], RelationInfo{
 			Relation:  e.relation,
-			MemberID:  e.node.id,
+			MemberID:  memberID,
 			SpouseID:  e.node.spouseID,
 			Surname:   e.node.surname,
 			GivenName: e.node.givenName,
@@ -585,14 +658,45 @@ func kinEntryLess(a, b kinEntry) bool {
 }
 
 // collectKin 按血缘/姻缘规则收集全部亲属条目（层数有界：上 4 下 4 旁系 2 层）
+// 过继双显默认开；详情页按后台开关传 dualHang（见 collectKinDual）。
 func collectKin(idx *kinIndex, self *kinNode) *kinCollector {
+	return collectKinDual(idx, self, true)
+}
+
+// collectKinDual 同 collectKin，dualHang 为过继显示开关：
+// 开：生父母与嗣/养父母双显、出继子在生父与嗣父下都出现；
+// 关：只生父侧（生亲未记时保留嗣父侧，避免人丢，与树图/详情子女栏同口径）。
+// 称谓口径不变：继子随嗣父一系算祖辈/叔伯，赘婿随老婆算妻族。
+func collectKinDual(idx *kinIndex, self *kinNode, dualHang bool) *kinCollector {
 	kc := &kinCollector{}
 	father := idx.fatherOf(self)
 	mother := idx.motherOf(self)
 
-	// ===== 直系上：父母 =====
-	kc.add(father, "父母", "父亲", kinPriDirect)
-	kc.add(mother, "父母", "母亲", kinPriDirect)
+	// ===== 直系上：父母（过继双显生/嗣，生母为配偶记录也可点进配偶页） =====
+	if self.adoptKind != "" {
+		birthKnown := self.birthFatherID > 0 || self.birthMotherID > 0 || self.birthMotherSpouseID > 0
+		motherKind := "嗣母"
+		if self.adoptKind == "养父" {
+			motherKind = "养母"
+		}
+		if dualHang || !birthKnown {
+			kc.add(father, "父母", self.adoptKind, kinPriDirect)
+			kc.add(mother, "父母", motherKind, kinPriDirect)
+		}
+		if dualHang || birthKnown {
+			if bf := idx.members[self.birthFatherID]; bf != nil && bf.gender != 2 {
+				kc.add(bf, "父母", "生父", kinPriDirect)
+			}
+			if self.birthMotherSpouseID > 0 {
+				kc.add(idx.spouses[self.birthMotherSpouseID], "父母", "生母", kinPriDirect)
+			} else if bm := idx.members[self.birthMotherID]; bm != nil {
+				kc.add(bm, "父母", "生母", kinPriDirect)
+			}
+		}
+	} else {
+		kc.add(father, "父母", "父亲", kinPriDirect)
+		kc.add(mother, "父母", "母亲", kinPriDirect)
+	}
 
 	// ===== 直系上：祖父母 → 曾祖父母 → 高祖父母（父系；用世代差校准称谓） =====
 	up := father
@@ -617,21 +721,50 @@ func collectKin(idx *kinIndex, self *kinNode) *kinCollector {
 
 	// ===== 直系下：子女 → 孙子女 → 曾孙 → 玄孙（含儿媳/女婿） =====
 	visited := map[string]bool{self.key(): true}
-	cur := []*kinNode{self}
+	type descItem struct {
+		node       *kinNode
+		outerDepth int // 血脉经女儿一系的层数（0=父系直下）
+	}
+	cur := []descItem{{node: self}}
 	for depth := 1; depth <= 4; depth++ {
-		next := make([]*kinNode, 0, 4)
-		for _, p := range cur {
+		next := make([]descItem, 0, 4)
+		for _, item := range cur {
+			p := item.node
 			for _, ch := range idx.childrenOf(p) {
 				if visited[ch.key()] {
 					continue
 				}
+				// 出继子双挂口径：生父侧标出继、嗣父侧正常；开关关只生父侧
+				// （生亲未记时保留嗣父侧）。子孙只随嗣父一系往下（开关关时
+				// 随生父一系），避免同一后代在两支重复。
+				isBirthParent, isAdoptParent := false, false
+				if ch.adoptKind != "" {
+					isBirthParent = (p.id > 0 && (p.id == ch.birthFatherID || p.id == ch.birthMotherID)) ||
+						(p.spouseID > 0 && p.spouseID == ch.birthMotherSpouseID)
+					isAdoptParent = !isBirthParent &&
+						((p.id > 0 && (p.id == ch.fatherID || p.id == ch.motherID)) ||
+							(p.spouseID > 0 && p.spouseID == ch.motherSpouseID))
+				}
+				birthKnown := ch.birthFatherID > 0 || ch.birthMotherID > 0 || ch.birthMotherSpouseID > 0
+				if isAdoptParent && !dualHang && birthKnown {
+					continue
+				}
 				visited[ch.key()] = true
-				next = append(next, ch)
+				if !isBirthParent || !dualHang {
+					outer := item.outerDepth
+					if outer == 0 && ch.gender == 2 {
+						outer = depth
+					}
+					next = append(next, descItem{node: ch, outerDepth: outer})
+				}
 				// 子女（depth=1）不受内外纪限制；再往下跨纪则跳过
 				if depth > 1 && kinCrossRecord(self, ch) {
 					continue
 				}
-				group, rel := kinDescendantTitle(self, ch, depth)
+				group, rel := kinDescendantTitle(self, ch, depth, item.outerDepth)
+				if isBirthParent && depth == 1 {
+					rel += "（出继）"
+				}
 				kc.add(ch, group, rel, kinPriDirect)
 				// 子女之配偶：儿子之妻=儿媳，女儿之夫=女婿
 				if depth == 1 {
@@ -921,6 +1054,29 @@ func collectKin(idx *kinIndex, self *kinNode) *kinCollector {
 						kc.add(c, "妻族", "内侄", kinPriInLaw)
 					}
 				}
+				// 妻兄妹之配偶随妻系称呼：内兄之妻=内嫂、内弟之妻=弟媳、
+				// 大姨/小姨之夫=连襟（不按夫系模板硬套）
+				for _, sp := range sib.spouses {
+					switch {
+					case sib.gender == 2 && sp.gender == 1 && age < 0:
+						kc.add(sp, "妻族", "大姨夫（连襟）", kinPriInLaw)
+					case sib.gender == 2 && sp.gender == 1 && age > 0:
+						kc.add(sp, "妻族", "小姨夫（连襟）", kinPriInLaw)
+					case sib.gender == 2 && sp.gender == 1:
+						kc.add(sp, "妻族", "连襟", kinPriInLaw)
+					case sib.gender != 2 && sp.gender == 2 && age < 0:
+						kc.add(sp, "妻族", "内嫂", kinPriInLaw)
+					case sib.gender != 2 && sp.gender == 2 && age > 0:
+						kc.add(sp, "妻族", "弟媳", kinPriInLaw)
+					case sib.gender != 2 && sp.gender == 2:
+						kc.add(sp, "妻族", "内嫂弟媳", kinPriInLaw)
+					}
+				}
+				for _, spm := range idx.spouseMembers(sib) {
+					if sib.gender == 2 && spm.gender == 1 {
+						kc.add(spm, "妻族", "连襟", kinPriInLaw)
+					}
+				}
 			}
 			if wf := idx.fatherOf(wife); wf != nil {
 				kc.add(idx.fatherOf(wf), "妻族", "岳祖父", kinPriInLaw)
@@ -928,21 +1084,53 @@ func collectKin(idx *kinIndex, self *kinNode) *kinCollector {
 				for _, u := range idx.siblingsOf(wf) {
 					if u.gender == 2 {
 						kc.add(u, "妻族", "妻姑母", kinPriInLaw)
+						for _, sp := range u.spouses {
+							if sp.gender == 1 {
+								kc.add(sp, "妻族", "妻姑父", kinPriInLaw)
+							}
+						}
 					} else {
 						kc.add(u, "妻族", kinElderTitle(u, wf, "伯岳父", "叔岳父", "叔伯岳父"), kinPriInLaw)
+						for _, sp := range u.spouses {
+							if sp.gender == 2 {
+								kc.add(sp, "妻族", kinElderTitle(u, wf, "伯岳母", "叔岳母", "叔伯岳母"), kinPriInLaw)
+							}
+						}
+					}
+				}
+			}
+			// 岳母一系：岳外祖父母、妻舅/妻姨（妻之母的父母与兄妹）
+			if wm := idx.motherOf(wife); wm != nil {
+				kc.add(idx.fatherOf(wm), "妻族", "岳外祖父", kinPriInLaw)
+				kc.add(idx.motherOf(wm), "妻族", "岳外祖母", kinPriInLaw)
+				for _, u := range idx.siblingsOf(wm) {
+					if u.gender == 2 {
+						kc.add(u, "妻族", "妻姨母", kinPriInLaw)
+					} else {
+						kc.add(u, "妻族", "妻舅父", kinPriInLaw)
 					}
 				}
 			}
 		}
 	}
 
-	// ===== 配偶（保持原有「配偶」组与正配/继配/侧室条目） =====
+	// ===== 配偶：称呼按本人性别（妻子/丈夫），名分作条目称谓 =====
+	spouseGroup := "配偶"
+	if self.gender == 1 {
+		spouseGroup = "妻子"
+	} else if self.gender == 2 {
+		spouseGroup = "丈夫"
+	}
 	for _, sp := range self.spouses {
 		rel := sp.spType
 		if rel == "" {
-			rel = "配偶"
+			rel = spouseGroup
 		}
-		kc.add(sp, "配偶", rel, kinPriSpouse)
+		kc.add(sp, spouseGroup, rel, kinPriSpouse)
+	}
+	// 妻子/丈夫是族内成员但无配偶记录（只靠子女父母互认）也补入，同人去重
+	for _, spm := range idx.spouseMembers(self) {
+		kc.add(spm, spouseGroup, spouseGroup, kinPriSpouse)
 	}
 
 	return kc

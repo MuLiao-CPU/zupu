@@ -688,9 +688,6 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	// 不唯一/无互证不动，防同名误合并。规则见 spouse_link.go。
 	database.Exec(`CREATE INDEX IF NOT EXISTS idx_spouses_linked ON spouses (linked_member_id)`)
 	BackfillSpouseLinkedMembers(database)
-	// 子女↔生母配偶记录回填（幂等）：生父仅一位配偶且子女未记生母时
-	// 归该配偶名下（单配偶无歧义）；多配偶不硬分。见 spouse_children.go。
-	BackfillChildMotherSpouse(database)
 
 	// 注意：曾经有过一次性迁移（settings.birth_calendar_migrated）把全库
 	// birth_calendar/death_calendar 的 ''/solar 统一改成 lunar；这会擅自改写属主的既有库，

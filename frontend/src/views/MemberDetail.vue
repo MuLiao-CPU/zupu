@@ -54,6 +54,7 @@
               <template v-if="a.mother_spouse_id || a.mother_id">
                 <span class="label" style="margin-left:8px">{{ a.kind === '养父' ? '养母' : (a.kind === '嗣祖' ? '嗣祖母' : '嗣母') }}</span>
                 <span v-if="a.mother_id" class="clickable" @click="goMember(a.mother_id)">{{ a.mother_name || getMemberName(a.mother_id) }}</span>
+                <span v-else-if="a.mother_spouse_id" class="clickable" @click="goSpouse(a.mother_spouse_id)">{{ a.mother_name || '—' }}</span>
                 <span v-else>{{ a.mother_name || '—' }}</span>
               </template>
             </div>
@@ -61,7 +62,7 @@
             <div class="info-item" v-if="zuAdoptText"><span class="label">承嗣</span><span>{{ zuAdoptText }}</span></div>
             <div class="info-item" v-if="member.birth_father_text"><span class="label">生父（谱外）</span><span>{{ member.birth_father_text }}</span></div>
             <div class="info-item"><span class="label">生父</span><span v-if="member.father_id" class="clickable" @click="goMember(member.father_id)">{{ getMemberName(member.father_id) }}</span><span v-else-if="adoptFatherLabel">未记（{{ adoptFatherLabel }}）</span><span v-else>—</span></div>
-            <div class="info-item"><span class="label">生母</span><span class="clickable" @click="goMother()">{{ getMotherName() }}</span></div>
+            <div class="info-item"><span class="label">生母</span><span v-if="member.mother_id || member.mother_spouse_id || fatherSpouses.length === 1" class="clickable" @click="goMother()">{{ getMotherName() }}<em v-if="!member.mother_id && !member.mother_spouse_id" class="derived-tag">唯一配偶推定</em></span><span v-else>—</span></div>
             <div class="info-item"><span class="label">籍贯</span><span>{{ member.native_place || '—' }}</span></div>
             <div class="info-item"><span class="label">现居地</span><span>{{ member.current_place || '—' }}</span></div>
             <div class="info-item"><span class="label">功名/官职</span><span>{{ member.title || '—' }}</span></div>
@@ -123,14 +124,16 @@
         <el-card class="section">
           <template #header>
             <div class="card-header">
-              <span>配偶（{{ spouses.length }}）</span>
+              <span>{{ spouseCardTitle }}（{{ spouses.length }}）</span>
               <el-button v-if="canEdit()" type="primary" size="small" @click="openSpouseDialog()">添加配偶</el-button>
             </div>
           </template>
           <div v-if="spouses.length">
             <div class="spouse-item" v-for="(s, si) in sortedSpouses" :key="s.id">
               <div class="spouse-main">
+                <span class="spouse-role">{{ spouseCardTitle }}</span>
                 <span class="spouse-name clickable" @click="router.push(`/spouse/${s.id}`)">{{ s.name || (s.surname || '') + (s.given_name || '') }}</span>
+                <span v-if="s.linked_member_id" class="clickable spouse-member-link" @click="goMember(s.linked_member_id)">亦为族内成员 →</span>
                 <el-tag size="small" type="info" effect="plain" class="spouse-order-tag">第{{ spouseOrderNo(s, si) }}任</el-tag>
                 <el-tag size="small" :type="s.type === '正配' ? 'danger' : s.type === '继配' ? 'warning' : 'info'">{{ s.type }}</el-tag>
                 <el-tag v-if="spouseStatusAuto(s)" size="small" type="info" effect="plain">丧偶（自动）</el-tag>
@@ -141,7 +144,7 @@
               <div class="spouse-extra" v-if="s.family">家世：{{ s.family }}</div>
               <div class="spouse-extra" v-if="s.occupation">职业：{{ s.occupation }}</div>
               <div class="spouse-extra" v-if="s.education">学历：{{ s.education }}</div>
-              <div class="spouse-extra">生卒：{{ formatLifeDates(s) }}</div>
+              <div class="spouse-extra">生卒：{{ formatLifeDates(s) }}<span v-if="spouseChildCount(s)"> · 子女 {{ spouseChildCount(s) }}</span></div>
               <div class="spouse-actions" v-if="canEdit()">
                 <el-tooltip v-if="sortedSpouses.length > 1" :disabled="!spouseMoveTip(s, si, -1)" :content="spouseMoveTip(s, si, -1)" placement="top">
                   <span><el-button size="small" text :disabled="!canMoveSpouse(s, si, -1) || spouseOrderBusy" @click="moveSpouse(s, -1)">↑ 上移</el-button></span>
@@ -161,11 +164,13 @@
         <el-card class="section">
           <template #header><span>亲属关系</span></template>
           <div v-if="Object.keys(relations).length">
-            <div v-for="(items, group) in relations" :key="group" class="relation-group">
+            <div v-for="group in relationGroups" :key="group" class="relation-group">
+              <template v-for="items in [relations[group]]" :key="group">
               <span class="relation-label">{{ group }}：</span>
               <span v-for="r in items" :key="r.member_id || ('sp'+r.spouse_id)" class="relation-tag clickable" @click="r.spouse_id ? goSpouse(r.spouse_id) : r.member_id ? goMember(r.member_id) : null">
                 {{ r.name }}<small v-if="r.relation !== group">({{ r.relation }})</small>
               </span>
+              </template>
             </div>
           </div>
           <el-empty v-else description="暂无亲属关系" :image-size="40" />
@@ -232,7 +237,8 @@
           </template>
           <div class="child-item" v-for="ch in children" :key="ch.id">
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
-            <span class="child-sub">{{ ch.generation_word ? `字辈${ch.generation_word}` : '' }} {{ genderText(ch.gender) }}</span>
+            <span class="child-sub">{{ ch.generation_word ? `字辈${ch.generation_word}` : '' }} {{ ch.gender === 1 ? '儿子' : ch.gender === 2 ? '女儿' : genderText(ch.gender) }}</span>
+            <span class="child-sub" v-if="childMother(ch)">生母 <span class="clickable" @click="childMother(ch).spouseId ? goSpouse(childMother(ch).spouseId) : goMember(childMother(ch).memberId)">{{ childMother(ch).name }}</span></span>
             <el-tag v-if="ch.child_adopt_kind" size="small" :type="ch.child_adopt_kind === '出继' ? 'info' : 'warning'" style="margin-left:6px">{{ ch.child_adopt_kind === '出继' ? '出继' : (ch.child_adopt_kind === '养父' || ch.child_adopt_kind === '养母' ? '义子' : '嗣子') }}</el-tag>
             <el-tag v-if="childSideLabel(ch)" size="small" :type="ch.lineage_side === '嗣父' ? 'warning' : 'info'" style="margin-left:6px">{{ childSideLabel(ch) }}</el-tag>
           </div>
@@ -693,6 +699,12 @@ const ruzhuiSuspectWifeName = computed(() => {
   return w.name || ((w.surname || '') + (w.given_name || '')) || '（无姓名）'
 })
 const relations = ref({})
+const RELATION_GROUP_ORDER = ['父母', '祖父母', '外祖父母', '曾祖父母', '外曾祖父母', '高祖父', '妻子', '丈夫', '配偶', '岳父母', '公婆', '妻族', '子女', '儿媳女婿', '孙子女', '外孙子女', '曾孙', '外曾孙', '曾外孙', '玄孙', '外玄孙', '玄外孙', '兄弟', '姐妹', '叔伯', '姑姑', '舅舅', '姨', '伯母婶婶', '姑父', '舅母', '姨父', '嫂子弟媳', '姐夫妹夫', '堂伯叔', '堂姑', '表伯叔', '表姑', '堂兄弟姐妹', '姑表兄弟姐妹', '舅表兄弟姐妹', '姨表兄弟姐妹', '侄子', '侄女', '外甥', '外甥女', '堂侄', '表侄', '侄孙']
+const relationGroups = computed(() =>
+  Object.keys(relations.value).sort((a, b) => {
+    const ia = RELATION_GROUP_ORDER.indexOf(a), ib = RELATION_GROUP_ORDER.indexOf(b)
+    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.localeCompare(b, 'zh')
+  }))
 // 嗣祖：本人「出继X为嗣孙」的详情文案（与后端 adoptionText 同口径）
 const zuAdoptText = computed(() => {
   const names = zuNames(member)
@@ -1060,18 +1072,49 @@ function branchName(id) {
   return b ? b.name : ''
 }
 
+// 生母查询时推导（不写库）：未记生母且生父只有一位配偶 → 该配偶即生母
+function derivedMotherSpouse() {
+  if (member.mother_id || member.mother_spouse_id) return null
+  return fatherSpouses.value.length === 1 ? fatherSpouses.value[0] : null
+}
 function getMotherName() {
-  if (member.mother_spouse_id) {
-    const s = fatherSpouses.value.find(m => m.id === member.mother_spouse_id)
+  const sid = member.mother_spouse_id || (derivedMotherSpouse() || {}).id
+  if (sid) {
+    const s = fatherSpouses.value.find(m => m.id === sid)
     if (s) return s.name || (s.surname || '') + (s.given_name || '')
   }
   return getMemberName(member.mother_id)
 }
+// 配偶称呼按本人性别：男成员的配偶称妻子，女成员的配偶称丈夫（入赘口径随妻）
+const spouseCardTitle = computed(() => member.gender === 1 ? '妻子' : member.gender === 2 ? '丈夫' : '配偶')
+// 子女母亲互链：母亲为配偶记录跳配偶页、为成员跳成员页；本人即母亲时不重复显示
+function childMother(ch) {
+  if (ch.mother_spouse_id) {
+    const sp = spouses.value.find(x => x.id === ch.mother_spouse_id)
+    return { spouseId: ch.mother_spouse_id, name: sp ? (sp.name || (sp.surname || '') + (sp.given_name || '')) : '生母' }
+  }
+  if (ch.mother_id && ch.mother_id !== Number(memberId)) {
+    return { memberId: ch.mother_id, name: getMemberName(ch.mother_id) }
+  }
+  if (!ch.mother_id && member.gender === 1 && spouses.value.length === 1) {
+    const sp = spouses.value[0]
+    return { spouseId: sp.id, name: sp.name || (sp.surname || '') + (sp.given_name || '') }
+  }
+  return null
+}
+// 该配偶子女数（查询时推导）：生母指向本配偶，或唯一配偶时未记生母的子女
+function spouseChildCount(sp) {
+  return children.value.filter(ch =>
+    ch.mother_spouse_id === sp.id ||
+    (sp.linked_member_id && ch.mother_id === sp.linked_member_id) ||
+    (!ch.mother_id && !ch.mother_spouse_id && member.gender === 1 && spouses.value.length === 1)).length
+}
 function goMember(id) { if (id) router.push(`/member/${id}`) }
 function goSpouse(id) { if (id) router.push(`/spouse/${id}`) }
 function goMother() {
-  if (member.mother_spouse_id) {
-    router.push(`/spouse/${member.mother_spouse_id}`)
+  const sid = member.mother_spouse_id || (derivedMotherSpouse() || {}).id
+  if (sid) {
+    router.push(`/spouse/${sid}`)
   } else if (member.mother_id) {
     router.push(`/member/${member.mother_id}`)
   }
@@ -1969,6 +2012,9 @@ onMounted(async () => {
 .spouse-item { padding: 10px 0; border-bottom: 1px solid #f0ebe0; }
 .spouse-main { display: flex; align-items: center; gap: 8px; }
 .spouse-name { font-weight: bold; font-size: 15px; }
+.spouse-role { color: #8c5a3c; flex-shrink: 0; }
+.derived-tag { color: #909399; font-style: normal; font-size: 12px; margin-left: 6px; }
+.spouse-member-link { font-size: 12px; }
 .spouse-extra { font-size: 12px; color: #8c5a3c; margin-top: 4px; }
 .spouse-actions { margin-top: 4px; text-align: right; }
 .child-item { padding: 6px 0; border-bottom: 1px solid #f0ebe0; display: flex; justify-content: space-between; align-items: center; }

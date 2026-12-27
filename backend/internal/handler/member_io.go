@@ -2634,9 +2634,6 @@ func (h *MemberIOHandler) applyImport(a *importAnalysis, mode string, uid int, u
 	// 统一做：同批对方成员行可能后建、子女父母关系刚回填，逐行建配偶时
 	// 互证证据还不齐。规则与启动迁移共用（db/spouse_link.go）。
 	dbpkg.BackfillSpouseLinkedMembers(tx)
-	// 子女↔生母配偶记录：生父仅一位配偶且子女未记生母 → 归该配偶
-	// （导入生母列多为空，不回填则配偶页子女恒空）；多配偶不硬分。
-	dbpkg.BackfillChildMotherSpouse(tx)
 
 	if res.Created == 0 && res.Updated == 0 {
 		_ = tx.Rollback()
