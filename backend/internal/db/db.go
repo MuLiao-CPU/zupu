@@ -712,10 +712,21 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		WHERE COALESCE(mother_id,0) > 0 AND COALESCE(mother_spouse_id,0) = 0
 		  AND EXISTS (SELECT 1 FROM spouses s WHERE s.id = member_adoptions.mother_id AND s.member_id = member_adoptions.father_id)
 		  AND NOT EXISTS (SELECT 1 FROM members mo WHERE mo.id = member_adoptions.mother_id AND mo.gender = 2)`)
-	// 仍指向男性成员的 mother_id 无从判断是谁，清空避免显示错误嗣母
+	// 仍指向男性/不存在成员的 mother_id 无从判断是谁，清空避免显示错误嗣母
 	database.Exec(`UPDATE member_adoptions SET mother_id = 0
 		WHERE COALESCE(mother_id,0) > 0
-		  AND EXISTS (SELECT 1 FROM members mo WHERE mo.id = member_adoptions.mother_id AND COALESCE(mo.gender,0) <> 2)`)
+		  AND NOT EXISTS (SELECT 1 FROM members mo WHERE mo.id = member_adoptions.mother_id AND mo.gender = 2)`)
+	// mother_spouse_id 指向的不是嗣父本人配偶（或配偶行已删）：清空，下面按嗣父配偶重新匹配
+	database.Exec(`UPDATE member_adoptions SET mother_spouse_id = 0
+		WHERE COALESCE(mother_spouse_id,0) > 0
+		  AND NOT EXISTS (SELECT 1 FROM spouses s WHERE s.id = member_adoptions.mother_spouse_id AND s.member_id = member_adoptions.father_id)`)
+	// 嗣母/养母为空但选了嗣父/养父：自动匹配嗣父配偶（正配优先），覆盖全部同类旧数据，不只个例
+	database.Exec(`UPDATE member_adoptions SET mother_spouse_id = (
+			SELECT s.id FROM spouses s WHERE s.member_id = member_adoptions.father_id
+			ORDER BY CASE COALESCE(s.type,'') WHEN '正配' THEN 0 WHEN '继配' THEN 1 WHEN '侧室' THEN 2 ELSE 3 END,
+			COALESCE(s.sort_order,0), s.id LIMIT 1)
+		WHERE COALESCE(mother_id,0) = 0 AND COALESCE(mother_spouse_id,0) = 0 AND COALESCE(father_id,0) > 0
+		  AND EXISTS (SELECT 1 FROM spouses s WHERE s.member_id = member_adoptions.father_id)`)
 
 	// 祠宇志/茔墓志图片迁移（幂等）：旧「祠墓」只有单张 photo，把它回填成 photos JSON 数组，
 	// 老数据在祠宇志/茔墓志里也能看到那张图；photo 列本身保留不动（CultureView 仍按单图渲染）。

@@ -13,7 +13,7 @@
     <div class="lf-block" :class="{ active: focusId }">
       <div class="lf-title">② 选人 · 前后辈 · 上行线</div>
       <div class="lf-row">
-      <el-select v-model="focusId" size="small" filterable clearable placeholder="输入姓名搜索选人" style="width:230px;max-width:70vw">
+      <el-select v-model="focusId" size="small" filterable clearable placeholder="输入姓名搜索选人" style="width:280px;max-width:70vw">
         <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
       </el-select>
       <span class="lf-sep">上行线自动变红；前后辈 上</span>
@@ -26,10 +26,10 @@
     <div class="lf-block" :class="{ active: personA && personB }">
       <div class="lf-title">③ 两人关系（称谓）</div>
       <div class="lf-row">
-      <el-select v-model="personA" size="small" filterable clearable placeholder="甲：输入姓名" style="width:200px;max-width:60vw">
+      <el-select v-model="personA" size="small" filterable clearable placeholder="甲：输入姓名" style="width:250px;max-width:60vw">
         <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
       </el-select>
-      <el-select v-model="personB" size="small" filterable clearable placeholder="乙：输入姓名" style="width:200px;max-width:60vw">
+      <el-select v-model="personB" size="small" filterable clearable placeholder="乙：输入姓名" style="width:250px;max-width:60vw">
         <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
       </el-select>
       <el-checkbox v-model="onlyRelationPath" size="small" :disabled="!personA || !personB">只显示关系路径</el-checkbox>
@@ -51,7 +51,7 @@
 import { ref, computed, watch } from 'vue'
 import {
   buildParentMap, buildChildrenMap, generationRangeIds, ancestorChain,
-  neighborhoodIds, nearestCommonAncestor, relationText, intersectIdSets, memberName, wufuSet, jiuzuSet
+  neighborhoodIds, nearestCommonAncestor, relationText, intersectIdSets, memberOptionLabels, wufuSet, jiuzuSet
 } from '../utils/lineageFilter'
 
 const props = defineProps({
@@ -73,14 +73,8 @@ const personA = ref(null)
 const personB = ref(null)
 const onlyRelationPath = ref(false)
 
-const options = computed(() => {
-  const byId = new Map((props.members || []).map(m => [Number(m.id), m]))
-  return (props.members || []).map(m => {
-    const father = byId.get(Number(m.father_id)) || byId.get(Number(m.adopt_father_id))
-    const fatherText = father ? `·父：${memberName(father)}` : ''
-    return { id: Number(m.id), label: `${memberName(m)}（第${m.generation}世${fatherText}）` }
-  })
-})
+// 同名提示以关系名称为主（父：某某 · 子：某某），世代只作无关系时的回退
+const options = computed(() => memberOptionLabels(props.members))
 
 const parentMap = computed(() => buildParentMap(props.members, { ruzhuiHangOn: props.ruzhuiHangOn }))
 const childrenMap = computed(() => buildChildrenMap(parentMap.value))

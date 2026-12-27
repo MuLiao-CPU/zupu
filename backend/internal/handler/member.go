@@ -373,10 +373,12 @@ func (m *Member) fillAdoptFather() {
 	}
 }
 
-// sanitizeAdoptionMother 校验嗣母/养母两个 id 的口径，杜绝把配偶 id 当成员 id 存：
+// sanitizeAdoptionMother 校验并自动匹配嗣母/养母（选继父后完美匹配，不靠前端）：
 //   - mother_spouse_id 必须是嗣父本人的配偶，否则清掉；
 //   - mother_id 必须是女性成员；若它其实是嗣父配偶的 spouses.id（旧版编辑页的误写），挪到 mother_spouse_id；
-//   - 指向男性/不存在成员的 mother_id 清掉，宁可空着也不显示无关的人。
+//   - 指向男性/不存在成员的 mother_id 清掉，宁可空着也不显示无关的人；
+//   - 两者都空且选了嗣父/养父：自动带出嗣父配偶（一位直接带；多位默认正配，
+//     用户在编辑页改选继配/侧室则按所选保存）；嗣父无配偶留空。
 func sanitizeAdoptionMother(tx *sql.Tx, a Adoption) (motherID, motherSpouseID int64) {
 	motherID, motherSpouseID = a.MotherID, a.MotherSpouseID
 	if motherSpouseID > 0 {
@@ -397,6 +399,12 @@ func sanitizeAdoptionMother(tx *sql.Tx, a Adoption) (motherID, motherSpouseID in
 			}
 			motherID = 0
 		}
+	}
+	if motherID == 0 && motherSpouseID == 0 && a.FatherID > 0 {
+		// 自动匹配：嗣父/养父的配偶默认作嗣母/养母（正配优先，其次继配、侧室、婚次）
+		tx.QueryRow(`SELECT id FROM spouses WHERE member_id = ?
+			ORDER BY CASE COALESCE(type,'') WHEN '正配' THEN 0 WHEN '继配' THEN 1 WHEN '侧室' THEN 2 ELSE 3 END,
+			COALESCE(sort_order,0), id LIMIT 1`, a.FatherID).Scan(&motherSpouseID)
 	}
 	return motherID, motherSpouseID
 }

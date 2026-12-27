@@ -335,3 +335,68 @@ export function intersectIdSets(sets) {
   }
   return out
 }
+
+// 选人下拉标签：同名多为同辈，世代区分效果差，改显示最近的关系名称——
+// 优先级 父（生父/嗣父/养父）→子→兄弟姐妹→配偶→祖父→孙，取前两个拼
+// 「姓名（父：某某 · 子：某某）」；缺父缺子时用兄弟/配偶补上，不空提示；
+// 全无关系才回退世代。返回 [{id,label}]，筛选选人与两人关系共用。
+export function memberOptionLabels(members) {
+  const list = (members || []).filter(Boolean)
+  const byId = new Map(list.map(m => [Number(m.id), m]))
+  const firstChild = new Map() // 父id -> 首个子女成员
+  const noteChild = (pid, child) => {
+    pid = Number(pid) || 0
+    if (pid && byId.has(pid) && !firstChild.has(pid)) firstChild.set(pid, child)
+  }
+  for (const m of list) { noteChild(m.father_id, m); noteChild(m.mother_id, m) }
+  for (const m of list) {
+    if (Array.isArray(m.adoptions)) for (const a of m.adoptions) noteChild(a && a.father_id, m)
+    noteChild(m.adopt_father_id, m)
+  }
+  const fatherOf = (m) => {
+    const f = byId.get(Number(m.father_id))
+    if (f) return { title: '父', member: f }
+    let kind = '', fid = Number(m.adopt_father_id) || 0
+    if (Array.isArray(m.adoptions)) {
+      const hit = m.adoptions.find(a => a && Number(a.father_id) > 0 && byId.has(Number(a.father_id)))
+      if (hit) { kind = String(hit.kind || '嗣父').trim(); fid = Number(hit.father_id) }
+    }
+    const af = byId.get(fid)
+    return af ? { title: kind || m.adopt_kind || '嗣父', member: af } : null
+  }
+  const siblingOf = (m) => {
+    const pid = Number(m.father_id) || Number(m.mother_id) || 0
+    if (!pid) return null
+    const sib = list.find(x => Number(x.id) !== Number(m.id) &&
+      (Number(x.father_id) === pid || Number(x.mother_id) === pid))
+    if (!sib) return null
+    const rm = rankNumber(m.rank), rs = rankNumber(sib.rank)
+    const elder = rm && rs && rm !== rs ? rs < rm
+      : list.indexOf(sib) < list.indexOf(m)
+    const female = Number(sib.gender) === 2
+    const title = female ? (elder ? '姐' : '妹') : (elder ? '兄' : '弟')
+    return { title, member: sib }
+  }
+  return list.map(m => {
+    const rels = []
+    const father = fatherOf(m)
+    if (father) rels.push(father)
+    const child = firstChild.get(Number(m.id))
+    if (child) rels.push({ title: '子', member: child })
+    const sib = siblingOf(m)
+    if (sib) rels.push(sib)
+    const spouse = Array.isArray(m.spouses) && m.spouses.find(x => x && (x.name || x.surname))
+    if (spouse) rels.push({ title: '配', name: spouse.name || ((spouse.surname || '') + (spouse.given_name || '')) })
+    if (father && father.member) {
+      const gf = byId.get(Number(father.member.father_id))
+      if (gf) rels.push({ title: '祖父', member: gf })
+    }
+    if (child) {
+      const gc = firstChild.get(Number(child.id))
+      if (gc) rels.push({ title: '孙', member: gc })
+    }
+    const parts = rels.slice(0, 2).map(r => `${r.title}：${r.name || memberName(r.member)}`)
+    const hint = parts.length ? parts.join(' · ') : `第${m.generation}世`
+    return { id: Number(m.id), label: `${memberName(m)}（${hint}）` }
+  })
+}
