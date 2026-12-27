@@ -81,13 +81,13 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 
 	// 过继/收养关系（树图要按「承嗣父」双向挂载，并标出继/入继）
 	adoptByMember := map[int64][]Adoption{}
-	if ars, aerr := h.DB.Query(`SELECT a.id, a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.mother_id,0), COALESCE(mo.name,''), COALESCE(a.kind,'嗣父'), COALESCE(a.note,'')
-		FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id LEFT JOIN members mo ON mo.id = a.mother_id
+	if ars, aerr := h.DB.Query(`SELECT a.id, a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.mother_id,0), COALESCE(a.mother_spouse_id,0), COALESCE(NULLIF(ms.name,''), mo.name, ''), COALESCE(a.kind,'嗣父'), COALESCE(a.note,'')
+		FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id LEFT JOIN members mo ON mo.id = a.mother_id AND mo.gender = 2 LEFT JOIN spouses ms ON ms.id = a.mother_spouse_id
 		ORDER BY a.member_id, a.sort_order, a.id`); aerr == nil {
 		for ars.Next() {
 			var mid int64
 			var a Adoption
-			if ars.Scan(&a.ID, &mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherName, &a.Kind, &a.Note) == nil {
+			if ars.Scan(&a.ID, &mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherSpouseID, &a.MotherName, &a.Kind, &a.Note) == nil {
 				markAdoptionReadFields(mid, &a)
 				adoptByMember[mid] = append(adoptByMember[mid], a)
 			}

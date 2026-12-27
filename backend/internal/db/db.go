@@ -624,6 +624,9 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		// 老数据为 0，仍按 lineage_side 老口径（空/生父→本房，嗣父→主嗣父房）兼容显示。
 		`ALTER TABLE members ADD COLUMN lineage_adoption_id INT DEFAULT 0`,
 		`ALTER TABLE member_adoptions ADD COLUMN mother_id INT DEFAULT 0`,
+		// 嗣母/养母多为嗣父的配偶（spouses 行，不是 members 行）：单独存配偶 id，
+		// 旧版误把配偶 id 写进 mother_id，详情联表 members 显示成无关男性（见下方修复迁移）
+		`ALTER TABLE member_adoptions ADD COLUMN mother_spouse_id INT DEFAULT 0`,
 		// 出继/入继：生父在谱外时记文本（如「城东王氏 王某某」）
 		`ALTER TABLE members ADD COLUMN birth_father_text VARCHAR(128) DEFAULT ''`,
 		// 时辰（子丑寅…亥，空=不详）与卒日历标识（lunar/solar，决定详情页与行傳按哪种历显示）
@@ -691,6 +694,7 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		father_text VARCHAR(128) DEFAULT '',
 		kind VARCHAR(16) DEFAULT '嗣父',
 		mother_id INTEGER DEFAULT 0,
+		mother_spouse_id INTEGER DEFAULT 0,
 		note VARCHAR(255) DEFAULT '',
 		sort_order INTEGER DEFAULT 0
 	)`)
@@ -701,6 +705,17 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		SELECT id, foster_father_id, '嗣父', 0 FROM members
 		WHERE COALESCE(foster_father_id,0) > 0
 		  AND NOT EXISTS (SELECT 1 FROM member_adoptions a WHERE a.member_id = members.id)`)
+	// 嗣母脏数据修复（幂等）：旧版编辑页把「嗣父配偶」的 spouses.id 写进了 mother_id，
+	// 详情按 members.id 联表就显示成无关男性（如小明嗣母显示张大壮）。
+	// mother_id 恰好是嗣父配偶的 spouses.id、且该 id 的成员不是女性时，挪到 mother_spouse_id。
+	database.Exec(`UPDATE member_adoptions SET mother_spouse_id = mother_id, mother_id = 0
+		WHERE COALESCE(mother_id,0) > 0 AND COALESCE(mother_spouse_id,0) = 0
+		  AND EXISTS (SELECT 1 FROM spouses s WHERE s.id = member_adoptions.mother_id AND s.member_id = member_adoptions.father_id)
+		  AND NOT EXISTS (SELECT 1 FROM members mo WHERE mo.id = member_adoptions.mother_id AND mo.gender = 2)`)
+	// 仍指向男性成员的 mother_id 无从判断是谁，清空避免显示错误嗣母
+	database.Exec(`UPDATE member_adoptions SET mother_id = 0
+		WHERE COALESCE(mother_id,0) > 0
+		  AND EXISTS (SELECT 1 FROM members mo WHERE mo.id = member_adoptions.mother_id AND COALESCE(mo.gender,0) <> 2)`)
 
 	// 祠宇志/茔墓志图片迁移（幂等）：旧「祠墓」只有单张 photo，把它回填成 photos JSON 数组，
 	// 老数据在祠宇志/茔墓志里也能看到那张图；photo 列本身保留不动（CultureView 仍按单图渲染）。

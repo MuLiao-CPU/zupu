@@ -142,7 +142,7 @@
                   <el-option v-for="m in adoptCandidates(a)" :key="'af'+m.id" :label="`${m.name || (m.surname||'')+(m.given_name||'')}（${genLabel(m)}）`" :value="m.id" />
                   <el-option v-if="adoptFatherExtra(a)" :key="'afe'+adoptFatherExtra(a).id" :label="adoptFatherExtra(a).label" :value="adoptFatherExtra(a).id" />
                 </el-select>
-                <el-select v-model="a.mother_id" filterable clearable :placeholder="a.kind === '嗣祖' ? '祖母（本族）' : '母（本族）'" style="width:160px">
+                <el-select v-model="a.mother_spouse_id" filterable clearable :placeholder="a.kind === '嗣祖' ? '祖母（祖父配偶）' : '母（父的配偶）'" style="width:160px">
                   <el-option v-for="m in (fatherSpouseCache[a.father_id] || [])" :key="'am'+m.id" :label="`${m.name}（${m.type}）`" :value="m.id" />
                   <el-option v-if="adoptMotherExtra(a)" :key="'ame'+adoptMotherExtra(a).id" :label="adoptMotherExtra(a).label" :value="adoptMotherExtra(a).id" />
                 </el-select>
@@ -426,12 +426,10 @@ function adoptFatherExtra(a) {
   return { id, label: m ? `${memberNameOf(id)}（${genLabel(m)}）` : `未知(${id})` }
 }
 function adoptMotherExtra(a) {
-  const id = Number(a && a.mother_id) || 0
+  const id = Number(a && a.mother_spouse_id) || 0
   if (!id) return null
   const list = (a && fatherSpouseCache.value[a.father_id]) || []
   if (list.some(m => Number(m.id) === id)) return null
-  const m = memberOf(id)
-  if (m) return { id, label: `${memberNameOf(id)}（${genLabel(m)}）` }
   const s = spouseOfId(id)
   if (s) return { id, label: `${s.name || ((s.surname || '') + (s.given_name || ''))}（${s.type || '配偶'}）` }
   return { id, label: `未知(${id})` }
@@ -590,13 +588,13 @@ async function loadFatherSpouses(fid) {
 }
 // 切换过继类型：清掉配偶与不再符合新候选口径的父/祖选择，再同步宗法
 function onAdoptKindChange(a) {
-  a.mother_id = null
+  a.mother_id = null; a.mother_spouse_id = null
   const cand = adoptCandidates(a)
   if (a.father_id && !cand.some(m => Number(m.id) === Number(a.father_id))) a.father_id = null
   syncClanTypeByAdoption()
 }
 async function onAdoptFatherChange(a) {
-  a.mother_id = null
+  a.mother_id = null; a.mother_spouse_id = null
   // 世代自动推算：嗣父/养父 → 父世代 + 1；嗣祖 → 祖父世代 + 2（内纪下限 1、外纪下限 0）
   const adoptFather = (props.members || []).find(m => Number(m.id) === Number(a.father_id))
   if (adoptFather) {
@@ -609,7 +607,7 @@ async function onAdoptFatherChange(a) {
   }
   const list = await loadFatherSpouses(a.father_id)
   const main = list.find(x => x.type === '正配') || list[0]
-  if (main) a.mother_id = main.id
+  if (main) a.mother_spouse_id = main.id
   syncClanTypeByAdoption()
 }
 
@@ -661,7 +659,7 @@ function onClanTypeChange(val) {
   if (!Array.isArray(editForm.adoptions)) editForm.adoptions = []
   let fosterRows = editForm.adoptions.filter(a => a.kind === '嗣父').length
   while (fosterRows < 2) {
-    editForm.adoptions.push({ father_id: null, mother_id: null, father_text: '', kind: '嗣父', note: '' })
+    editForm.adoptions.push({ father_id: null, mother_id: null, mother_spouse_id: null, father_text: '', kind: '嗣父', note: '' })
     fosterRows++
   }
 }
@@ -672,7 +670,7 @@ function removeAdoption(i) {
 
 function addAdoption() {
   if (!Array.isArray(editForm.adoptions)) editForm.adoptions = []
-  editForm.adoptions.push({ father_id: null, mother_id: null, father_text: '', kind: '嗣父', note: '' })
+  editForm.adoptions.push({ father_id: null, mother_id: null, mother_spouse_id: null, father_text: '', kind: '嗣父', note: '' })
 }
 // 过继/收养说明气泡：点「?」打开/关闭；点页面其它地方也会关闭
 const adoptTipVisible = ref(false)
@@ -747,7 +745,7 @@ function openEdit() {
   editForm.father_id = editForm.father_id || null
   editForm.mother_id = editForm.mother_id || null
   editForm.mother_spouse_id = editForm.mother_spouse_id || null
-  editForm.adoptions.forEach(a => { a.father_id = a.father_id || null; a.mother_id = a.mother_id || null })
+  editForm.adoptions.forEach(a => { a.father_id = a.father_id || null; a.mother_id = a.mother_id || null; a.mother_spouse_id = a.mother_spouse_id || null })
   // 历史脏数据：father_id 指向女性成员（女性成员「添加子女」时误写进生父）。
   // 无生母/配偶母记录 → 自动显示在「生母」位置并提示（保存后写回 mother_id，不丢数据）；
   // 已有母记录（有配偶口径）→ 不改字段，只提示，可用「挪到生母」一键规范化。
@@ -927,7 +925,7 @@ async function saveMember() {
   // 选择框空着是 null，提交前统一回 0
   ;['father_id', 'mother_id', 'mother_spouse_id', 'son_id'].forEach(k => { if (!payload[k]) payload[k] = 0 })
   if (Array.isArray(payload.adoptions)) {
-    payload.adoptions = payload.adoptions.map(a => ({ ...a, father_id: a.father_id || 0, mother_id: a.mother_id || 0 }))
+    payload.adoptions = payload.adoptions.map(a => ({ ...a, father_id: a.father_id || 0, mother_id: a.mother_id || 0, mother_spouse_id: a.mother_spouse_id || 0 }))
   }
   payload.name = (payload.surname || '') + (payload.given_name || '')
   // 房支规范化：未选择时清空 branch_id 与 branch 文本（避免旧文本被后端重新匹配）

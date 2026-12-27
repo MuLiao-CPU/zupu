@@ -59,7 +59,9 @@ func (h *MemberHandler) Children(c *gin.Context) {
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
 		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, lineage_side, COALESCE(lineage_adoption_id,0)
-		FROM members WHERE father_id = ? OR mother_id = ? ORDER BY gender DESC, id`, id, id)
+		FROM members WHERE father_id = ? OR mother_id = ?
+		OR id IN (SELECT member_id FROM member_adoptions WHERE father_id = ? AND COALESCE(kind,'嗣父') IN ('嗣父','养父'))
+		ORDER BY gender DESC, id`, id, id, id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -78,6 +80,25 @@ func (h *MemberHandler) Children(c *gin.Context) {
 			return
 		}
 		children = append(children, m)
+	}
+	// 嗣子/义子也算子女：标出与本人的承嗣关系（详情页子女栏显示「嗣子/义子」）
+	if ars, aerr := h.DB.Query(`SELECT member_id, COALESCE(kind,'嗣父') FROM member_adoptions WHERE father_id = ? AND COALESCE(kind,'嗣父') IN ('嗣父','养父') ORDER BY sort_order, id`, id); aerr == nil {
+		kindByChild := map[int64]string{}
+		for ars.Next() {
+			var mid int64
+			var kind string
+			if ars.Scan(&mid, &kind) == nil {
+				if _, ok := kindByChild[mid]; !ok {
+					kindByChild[mid] = kind
+				}
+			}
+		}
+		ars.Close()
+		for i := range children {
+			if k, ok := kindByChild[children[i].ID]; ok && children[i].FatherID != id && children[i].MotherID != id {
+				children[i].ChildAdoptKind = k
+			}
+		}
 	}
 	applyMemberBioTexts(children, memberBioTextMap(h.DB))
 	applyParentRefFixList(h.DB, children) // 父母字段规范化（只改响应）

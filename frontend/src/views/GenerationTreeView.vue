@@ -222,7 +222,12 @@ const lineageVisibleIds = ref(null) // 世系筛选：null=不过滤
 const lineageHighlightIds = ref(new Set()) // 上行/关系路径高亮
 const lineageWufuIds = ref(new Set()) // 五服内亲属（橙色背景）
 const lineageJiuzuIds = ref(new Set()) // 九族内亲属（绿色背景）
-function onLineageFilter(st) { lineageVisibleIds.value = st.visibleIds; lineageHighlightIds.value = st.highlightIds; lineageWufuIds.value = st.wufuIds || new Set(); lineageJiuzuIds.value = st.jiuzuIds || new Set() }
+function onLineageFilter(st) {
+  lineageVisibleIds.value = st.visibleIds; lineageHighlightIds.value = st.highlightIds; lineageWufuIds.value = st.wufuIds || new Set(); lineageJiuzuIds.value = st.jiuzuIds || new Set()
+  // 筛选后树变小/高亮位置变了：自动适配到当前视野，否则还停在旧缩放平移处，看起来像没生效
+  const active = st.visibleIds || st.highlightIds.size || lineageWufuIds.value.size || lineageJiuzuIds.value.size
+  if (active) nextTick(() => { try { fitToView() } catch (e) { /* 画布未就绪时忽略 */ } })
+}
 function applyLineageFilter(list) { const ids = lineageVisibleIds.value; return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || []) }
 const loading = ref(false)
 const exporting = ref(false)
