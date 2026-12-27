@@ -15,6 +15,10 @@
     <el-input-number v-model="down" size="small" :min="0" :max="50" :controls="false" style="width:52px" />
     <span class="lf-sep">辈</span>
     <el-checkbox v-model="onlyNeighborhood" size="small">只显示前后辈</el-checkbox>
+    <el-button size="small" :type="kinMode === 'wufu' ? 'primary' : 'default'" :disabled="!focusId" @click="toggleKin('wufu')">五服</el-button>
+    <el-button size="small" :type="kinMode === 'jiuzu' ? 'success' : 'default'" :disabled="!focusId" @click="toggleKin('jiuzu')">九族</el-button>
+    <el-checkbox v-model="onlyKin" size="small" :disabled="!kinMode">只显示{{ kinMode === 'jiuzu' ? '九族' : '五服' }}内</el-checkbox>
+    <span v-if="kinMode && focusId" :class="kinMode === 'jiuzu' ? 'lf-jiuzu' : 'lf-wufu'">{{ kinMode === 'jiuzu' ? '九族' : '五服' }}内共 {{ kinCount }} 人</span>
     <el-divider direction="vertical" />
     <el-select v-model="personA" size="small" filterable clearable placeholder="关系：甲" style="width:140px">
       <el-option v-for="o in options" :key="o.id" :label="o.label" :value="o.id" />
@@ -33,7 +37,7 @@
 import { ref, computed, watch } from 'vue'
 import {
   buildParentMap, buildChildrenMap, generationRangeIds, ancestorChain,
-  neighborhoodIds, nearestCommonAncestor, relationText, intersectIdSets, memberName
+  neighborhoodIds, nearestCommonAncestor, relationText, intersectIdSets, memberName, wufuSet, jiuzuSet
 } from '../utils/lineageFilter'
 
 const props = defineProps({
@@ -48,6 +52,9 @@ const focusId = ref(null)
 const up = ref(3)
 const down = ref(3)
 const onlyNeighborhood = ref(false)
+const kinMode = ref('') // '' | 'wufu' 五服 | 'jiuzu' 九族（互斥切换）
+const onlyKin = ref(false)
+function toggleKin(mode) { kinMode.value = kinMode.value === mode ? '' : mode }
 const personA = ref(null)
 const personB = ref(null)
 const onlyRelationPath = ref(false)
@@ -65,6 +72,12 @@ const relation = computed(() => {
   return relationText(props.members, parentMap.value, personA.value, personB.value)
 })
 
+const wufuIds = computed(() => (kinMode.value === 'wufu' && focusId.value)
+  ? wufuSet(parentMap.value, childrenMap.value, focusId.value) : new Set())
+const jiuzuIds = computed(() => (kinMode.value === 'jiuzu' && focusId.value)
+  ? jiuzuSet(parentMap.value, childrenMap.value, focusId.value) : new Set())
+const kinCount = computed(() => kinMode.value === 'jiuzu' ? jiuzuIds.value.size : wufuIds.value.size)
+
 const state = computed(() => {
   const sets = []
   sets.push(generationRangeIds(props.members, genFrom.value, genTo.value))
@@ -77,11 +90,15 @@ const state = computed(() => {
     if (r) relationPath = new Set([...r.pathA, ...r.pathB])
     if (onlyRelationPath.value) sets.push(relationPath || new Set([Number(personA.value), Number(personB.value)]))
   }
+  if (kinMode.value && focusId.value && onlyKin.value) {
+    const kin = kinMode.value === 'jiuzu' ? jiuzuIds.value : wufuIds.value
+    sets.push(new Set([...kin, Number(focusId.value)]))
+  }
   const visibleIds = intersectIdSets(sets)
   const highlightIds = new Set()
   if (focusId.value) ancestorChain(parentMap.value, focusId.value).forEach(id => highlightIds.add(id))
   if (relationPath) relationPath.forEach(id => highlightIds.add(id))
-  return { visibleIds, highlightIds, relationText: relation.value }
+  return { visibleIds, highlightIds, wufuIds: wufuIds.value, jiuzuIds: jiuzuIds.value, relationText: relation.value }
 })
 
 const visibleCount = computed(() => state.value.visibleIds ? state.value.visibleIds.size : null)
@@ -93,6 +110,8 @@ function clearAll() {
   genTo.value = null
   focusId.value = null
   onlyNeighborhood.value = false
+  kinMode.value = ''
+  onlyKin.value = false
   personA.value = null
   personB.value = null
   onlyRelationPath.value = false
@@ -105,4 +124,6 @@ function clearAll() {
 .lf-sep { color: #999; font-size: 12px; }
 .lf-relation { color: #8c2b1e; font-weight: 600; }
 .lf-count { color: #999; font-size: 12px; }
+.lf-wufu { color: #b35c00; font-weight: 600; }
+.lf-jiuzu { color: #1e7d4f; font-weight: 600; }
 </style>

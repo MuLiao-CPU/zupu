@@ -75,9 +75,10 @@
              :data-mid="n.id" :data-copy="(n._adoptOut || n._adoptCopy) ? 1 : 0">
             <!-- 成员头像 -->
             <g class="node" @click="showMember(n)">
+              <rect v-if="lineageWufuIds.has(n.id) || lineageJiuzuIds.has(n.id)" :x="n.x - 37" :y="n.y - 7" :width="74" :height="74" rx="10" :fill="lineageJiuzuIds.has(n.id) ? '#7fc8a9' : '#f7c873'" opacity="0.65" />
               <image v-if="n.portrait && portraitLoad !== 'off'" :href="portraitSrc(n.portrait)" :x="n.x - 30" :y="n.y" :width="60" :height="60" :clip-path="`url(#clip${n._uid||n.id})`" />
               <rect v-else :x="n.x - 30" :y="n.y" :width="60" :height="60" rx="8"
-                :fill="n.dead ? '#d9cbb6' : '#e8d5b8'"
+                :fill="lineageJiuzuIds.has(n.id) ? '#7fc8a9' : (lineageWufuIds.has(n.id) ? '#f7c873' : (n.dead ? '#d9cbb6' : '#e8d5b8'))"
                 :stroke="(n.highlight || lineageHighlightIds.has(n.id)) ? '#d9534f' : '#8c5a3c'" :stroke-width="lineageHighlightIds.has(n.id) ? 3 : 1.5" />
               <text v-if="!n.portrait" :x="n.x" :y="n.y + 37" text-anchor="middle" font-size="22" fill="#8c5a3c">{{ n.displayName?.charAt(0) }}</text>
               <!-- 姓名竖排（头像左侧） -->
@@ -293,7 +294,9 @@ const ruzhuiHangOn = ref(true)   // 入赘挂岳父显示开关（后台设置�
 const adoptionDualHangOn = ref(true) // 过继双挂显示开关（后台设置，默认开）
 const lineageVisibleIds = ref(null) // 世系筛选：null=不过滤
 const lineageHighlightIds = ref(new Set()) // 上行/关系路径高亮
-function onLineageFilter(st) { lineageVisibleIds.value = st.visibleIds; lineageHighlightIds.value = st.highlightIds }
+const lineageWufuIds = ref(new Set()) // 五服内亲属（橙色背景）
+const lineageJiuzuIds = ref(new Set()) // 九族内亲属（绿色背景）
+function onLineageFilter(st) { lineageVisibleIds.value = st.visibleIds; lineageHighlightIds.value = st.highlightIds; lineageWufuIds.value = st.wufuIds || new Set(); lineageJiuzuIds.value = st.jiuzuIds || new Set() }
 function applyLineageFilter(list) { const ids = lineageVisibleIds.value; return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || []) }
 // 外姓入谱开关（默认关）：开时世系图里的编辑弹窗也允许改姓
 const allowForeignSurname = ref(false)

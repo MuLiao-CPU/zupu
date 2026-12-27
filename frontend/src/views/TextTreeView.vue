@@ -41,6 +41,7 @@
           <!-- 过继配对同色圆点：每条关系一个，色号与出继/入继/嗣孙文字一致 -->
           <circle v-for="(d, di) in n.markDots" :key="'md' + di" :cx="d.x" :cy="d.y" r="2.6"
                   :fill="d.color" class="adopt-dot" :data-rel="d.key || null"><title>{{ d.title }}</title></circle>
+          <rect v-if="lineageWufuIds.has(n.mid) || lineageJiuzuIds.has(n.mid)" :x="n.x - 12" :y="n.top" :width="24" :height="n.chars.length * 18 + 8" rx="4" :fill="lineageJiuzuIds.has(n.mid) ? '#a9dfc5' : '#fbd38d'" opacity="0.75" />
           <!-- 姓名：竖排一字一行 -->
           <text v-for="(ch, ci) in n.chars" :key="ci" :x="n.x" :y="n.top + 14 + ci * 18"
                 text-anchor="middle" font-size="15" class="nm" :fill="lineageHighlightIds.has(n.mid) ? '#d9534f' : (n.outCopy ? '#8a7f6d' : '#2f2a22')" :font-weight="lineageHighlightIds.has(n.mid) ? 'bold' : 'normal'">{{ ch }}</text>
@@ -96,7 +97,9 @@ const ruzhuiHangOn = ref(true)   // 入赘挂岳父显示开关（后台设置�
 const adoptionDualHangOn = ref(true) // 过继双挂显示开关（后台设置，默认开）
 const lineageVisibleIds = ref(null) // 世系筛选：null=不过滤
 const lineageHighlightIds = ref(new Set()) // 上行/关系路径高亮
-function onLineageFilter(st) { lineageVisibleIds.value = st.visibleIds; lineageHighlightIds.value = st.highlightIds }
+const lineageWufuIds = ref(new Set()) // 五服内亲属（橙色背景）
+const lineageJiuzuIds = ref(new Set()) // 九族内亲属（绿色背景）
+function onLineageFilter(st) { lineageVisibleIds.value = st.visibleIds; lineageHighlightIds.value = st.highlightIds; lineageWufuIds.value = st.wufuIds || new Set(); lineageJiuzuIds.value = st.jiuzuIds || new Set() }
 function applyLineageFilter(list) { const ids = lineageVisibleIds.value; return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || []) }
 
 const NAME_LH = 18      // 竖排每字行高

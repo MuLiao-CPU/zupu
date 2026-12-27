@@ -146,6 +146,71 @@ export function relationText(members, parentMap, a, b) {
     (sameGen ? '，两人同辈' : `，两人相差 ${Math.abs(r.distA - r.distB)} 辈`)
 }
 
+// 五服内亲属集合（以本人为中心，不含本人）：
+//   上至高祖（上 4 代）、下至玄孙（下 4 代），旁系至同高祖的族兄弟一辈。
+//   判定：本人上行到共祖 a 代（a≤4），对方从共祖下行 b 代，a+b≤8 且世代差 |a-b|≤4。
+//   父节点口径与上行链一致（过继经嗣父/养父、入赘经岳父），配偶不在五服血亲内。
+export function wufuSet(parentMap, childrenMap, id) {
+  const out = new Set()
+  const start = Number(id) || 0
+  if (!start) return out
+  const chain = ancestorChain(parentMap, start) // [本人, 父, 祖, 曾祖, 高祖, …]
+  for (let a = 0; a <= 4 && a < chain.length; a++) {
+    const anc = chain[a]
+    // 从共祖向下 BFS，b 为下行代数
+    let frontier = [anc]
+    const seen = new Set([anc])
+    for (let b = 0; b <= 8 - a; b++) {
+      if (Math.abs(a - b) <= 4) {
+        for (const cur of frontier) if (cur !== start) out.add(cur)
+      }
+      if (b === 8 - a) break
+      const next = []
+      for (const cur of frontier) {
+        for (const c of childrenMap.get(cur) || []) {
+          if (!seen.has(c)) { seen.add(c); next.push(c) }
+        }
+      }
+      frontier = next
+      if (!frontier.length) break
+    }
+  }
+  out.delete(start)
+  return out
+}
+
+// 九族内亲属集合（以本人为中心九代，不含本人）：
+//   上至高祖、下至玄孙（世代 ±4），旁系为同出高祖的各支后代：
+//   本人上行到共祖 a 代（a≤4），对方从共祖下行 b 代，世代差 |a-b|≤4（不限 a+b）。
+//   比五服（a+b≤8）更宽，五服内必在九族内。父节点口径同五服。
+export function jiuzuSet(parentMap, childrenMap, id) {
+  const out = new Set()
+  const start = Number(id) || 0
+  if (!start) return out
+  const chain = ancestorChain(parentMap, start)
+  for (let a = 0; a <= 4 && a < chain.length; a++) {
+    const anc = chain[a]
+    let frontier = [anc]
+    const seen = new Set([anc])
+    for (let b = 0; b <= a + 4; b++) {
+      if (Math.abs(a - b) <= 4) {
+        for (const cur of frontier) if (cur !== start) out.add(cur)
+      }
+      if (b === a + 4) break
+      const next = []
+      for (const cur of frontier) {
+        for (const c of childrenMap.get(cur) || []) {
+          if (!seen.has(c)) { seen.add(c); next.push(c) }
+        }
+      }
+      frontier = next
+      if (!frontier.length) break
+    }
+  }
+  out.delete(start)
+  return out
+}
+
 // 交集多个 id 集合（null 视为不过滤）；全 null 返回 null
 export function intersectIdSets(sets) {
   let out = null

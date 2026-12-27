@@ -64,7 +64,7 @@
             <g class="s-node" @click="showMember(n)">
               <!-- 主成员框 -->
               <rect :x="n.x" :y="n.y" :width="NODE_W" :height="NODE_H" rx="4"
-                :fill="n.subAnnot ? '#d9cbb6' : (n.dead ? '#ece4d6' : '#fffef8')"
+                :fill="lineageJiuzuIds.has(n.id) ? '#a9dfc5' : (lineageWufuIds.has(n.id) ? '#fbd38d' : (n.subAnnot ? '#d9cbb6' : (n.dead ? '#ece4d6' : '#fffef8')))"
                 :stroke="(n.highlight || lineageHighlightIds.has(n.id)) ? '#d9534f' : '#8c5a3c'" :stroke-width="lineageHighlightIds.has(n.id) ? 3 : (n.highlight ? 2 : 1.2)" />
               <text :x="n.x + NODE_W / 2" :y="n.y + 26" text-anchor="middle"
                 font-family="Kaiti, STKaiti, KaiTi, serif" fill="#3a2a18" font-size="15" font-weight="600">
@@ -227,7 +227,9 @@ const ruzhuiHangOn = ref(true)   // 入赘挂岳父显示开关（后台设置�
 const adoptionDualHangOn = ref(true) // 过继双挂显示开关（后台设置，默认开）
 const lineageVisibleIds = ref(null) // 世系筛选：null=不过滤
 const lineageHighlightIds = ref(new Set()) // 上行/关系路径高亮
-function onLineageFilter(st) { lineageVisibleIds.value = st.visibleIds; lineageHighlightIds.value = st.highlightIds }
+const lineageWufuIds = ref(new Set()) // 五服内亲属（橙色背景）
+const lineageJiuzuIds = ref(new Set()) // 九族内亲属（绿色背景）
+function onLineageFilter(st) { lineageVisibleIds.value = st.visibleIds; lineageHighlightIds.value = st.highlightIds; lineageWufuIds.value = st.wufuIds || new Set(); lineageJiuzuIds.value = st.jiuzuIds || new Set() }
 function applyLineageFilter(list) { const ids = lineageVisibleIds.value; return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || []) }
 const branches = ref([])
 const branchFilter = ref('all') // 'all' = 全部，'unassigned' = 未分房，数字 = 房支 id
