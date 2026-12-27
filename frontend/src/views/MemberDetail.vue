@@ -233,7 +233,7 @@
           <div class="child-item" v-for="ch in children" :key="ch.id">
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
             <span class="child-sub">{{ ch.generation_word ? `字辈${ch.generation_word}` : '' }} {{ genderText(ch.gender) }}</span>
-            <el-tag v-if="ch.child_adopt_kind" size="small" type="warning" style="margin-left:6px">{{ ch.child_adopt_kind === '养父' ? '义子' : '嗣子' }}</el-tag>
+            <el-tag v-if="ch.child_adopt_kind" size="small" :type="ch.child_adopt_kind === '出继' ? 'info' : 'warning'" style="margin-left:6px">{{ ch.child_adopt_kind === '出继' ? '出继' : (ch.child_adopt_kind === '养父' || ch.child_adopt_kind === '养母' ? '义子' : '嗣子') }}</el-tag>
             <el-tag v-if="childSideLabel(ch)" size="small" :type="ch.lineage_side === '嗣父' ? 'warning' : 'info'" style="margin-left:6px">{{ childSideLabel(ch) }}</el-tag>
           </div>
           <!-- 承嗣祖辈名下：嗣孙Y（多位用「、」） -->

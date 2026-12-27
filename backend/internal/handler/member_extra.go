@@ -60,8 +60,8 @@ func (h *MemberHandler) Children(c *gin.Context) {
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
 		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, lineage_side, COALESCE(lineage_adoption_id,0)
 		FROM members WHERE father_id = ? OR mother_id = ?
-		OR id IN (SELECT member_id FROM member_adoptions WHERE father_id = ? AND COALESCE(kind,'嗣父') IN ('嗣父','养父'))
-		ORDER BY gender DESC, id`, id, id, id)
+		OR id IN (SELECT member_id FROM member_adoptions WHERE (father_id = ? OR mother_id = ?) AND COALESCE(kind,'嗣父') IN ('嗣父','养父'))
+		ORDER BY gender DESC, id`, id, id, id, id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -81,25 +81,64 @@ func (h *MemberHandler) Children(c *gin.Context) {
 		}
 		children = append(children, m)
 	}
-	// 嗣子/义子也算子女：标出与本人的承嗣关系（详情页子女栏显示「嗣子/义子」）
-	if ars, aerr := h.DB.Query(`SELECT member_id, COALESCE(kind,'嗣父') FROM member_adoptions WHERE father_id = ? AND COALESCE(kind,'嗣父') IN ('嗣父','养父') ORDER BY sort_order, id`, id); aerr == nil {
-		kindByChild := map[int64]string{}
+	// 过继双向显示（与树图开关语义一致）：
+	// 开：继父/嗣父/养父页、嗣母/养母（成员）页子女栏含继子/嗣子/义子并标关系；
+	//     生父/生母页仍显示出继子并标「出继」。
+	// 关：只显示在生父/生母下——嗣父/嗣母页不列（生父/生母未记的除外，避免人丢，与树图一致）。
+	dualHang := AdoptionDualHang(h.DB)
+	// 本人作为嗣父/养父/嗣母/养母的承嗣关系：child -> 关系（嗣父/养父/嗣母/养母）
+	relByChild := map[int64]string{}
+	if ars, aerr := h.DB.Query(`SELECT member_id, COALESCE(kind,'嗣父'), father_id, mother_id FROM member_adoptions
+		WHERE (father_id = ? OR mother_id = ?) AND COALESCE(kind,'嗣父') IN ('嗣父','养父') ORDER BY sort_order, id`, id, id); aerr == nil {
 		for ars.Next() {
-			var mid int64
+			var mid, fid, moid int64
 			var kind string
-			if ars.Scan(&mid, &kind) == nil {
-				if _, ok := kindByChild[mid]; !ok {
-					kindByChild[mid] = kind
+			if ars.Scan(&mid, &kind, &fid, &moid) == nil {
+				if _, ok := relByChild[mid]; ok {
+					continue
+				}
+				if fid == id {
+					relByChild[mid] = kind // 嗣父/养父
+				} else if kind == "养父" {
+					relByChild[mid] = "养母"
+				} else {
+					relByChild[mid] = "嗣母"
 				}
 			}
 		}
 		ars.Close()
-		for i := range children {
-			if k, ok := kindByChild[children[i].ID]; ok && children[i].FatherID != id && children[i].MotherID != id {
-				children[i].ChildAdoptKind = k
+	}
+	// 已出继的亲生子女（有任一嗣父/养父关系）：生父/生母页标「出继」
+	adoptedOut := map[int64]bool{}
+	if len(children) > 0 {
+		if ars, aerr := h.DB.Query(`SELECT DISTINCT member_id FROM member_adoptions WHERE COALESCE(kind,'嗣父') IN ('嗣父','养父')`); aerr == nil {
+			for ars.Next() {
+				var mid int64
+				if ars.Scan(&mid) == nil {
+					adoptedOut[mid] = true
+				}
 			}
+			ars.Close()
 		}
 	}
+	kept := children[:0]
+	for _, ch := range children {
+		isBio := ch.FatherID == id || ch.MotherID == id
+		rel, isAdopt := relByChild[ch.ID]
+		if isAdopt && !isBio {
+			// 开关关：只挂生父/生母一边；同侧生亲未记时保留（与树图一致）
+			bioKnown := (rel == "嗣父" || rel == "养父") && ch.FatherID != 0 ||
+				(rel == "嗣母" || rel == "养母") && (ch.MotherID != 0 || ch.MotherSpouseID != 0)
+			if !dualHang && bioKnown {
+				continue
+			}
+			ch.ChildAdoptKind = rel
+		} else if isBio && adoptedOut[ch.ID] && !isAdopt {
+			ch.ChildAdoptKind = "出继"
+		}
+		kept = append(kept, ch)
+	}
+	children = kept
 	applyMemberBioTexts(children, memberBioTextMap(h.DB))
 	applyParentRefFixList(h.DB, children) // 父母字段规范化（只改响应）
 	viewerID := FindMemberByName(h.DB, c.GetString("username"))

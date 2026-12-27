@@ -43,7 +43,7 @@ type Member struct {
 	Adoptions         []Adoption         `json:"adoptions"`                  // 过继/收养关系（嗣父/养父，可多个；兼祧＝多个嗣父）
 	AdoptFatherID     int64              `json:"adopt_father_id"`            // 承嗣父（首个「嗣父」，没有则「养父」）——树图双向挂载用
 	AdoptKind         string             `json:"adopt_kind"`                 // 承嗣关系：「嗣父」/「养父」
-	ChildAdoptKind    string             `json:"child_adopt_kind,omitempty"` // 只读（子女列表）：本人是该父的嗣子/义子时为「嗣父」/「养父」
+	ChildAdoptKind    string             `json:"child_adopt_kind,omitempty"` // 只读（子女列表）：与列表主人的承嗣关系「嗣父」/「养父」/「嗣母」/「养母」，亲生已出继为「出继」
 	SonID             int64              `json:"son_id"`                     // 外纪：选儿子联动，非DB字段
 	AccountPassword   string             `json:"account_password,omitempty"` // 新增成员时按姓名算出的初始密码（非DB字段，仅在创建响应里返回；账号在首次登录时才建）
 	BirthCalendar     string             `json:"birth_calendar"`             // "solar" or "lunar"：录入/显示口径
