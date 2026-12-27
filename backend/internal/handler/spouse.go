@@ -58,7 +58,8 @@ type Spouse struct {
 	DNAHaploid       string `json:"dna_haploid"`
 	DNADiploid       string `json:"dna_diploid"`
 	DNAMito          string `json:"dna_mito"`
-	HasBio           bool   `json:"has_bio"` // 是否有名人传记
+	HasBio           bool   `json:"has_bio"`                  // 是否有名人传记
+	ChildrenCount    int    `json:"children_count,omitempty"` // 子女数（配偶列表页显示，GetAll 填充）
 }
 
 // SpouseHandler 配偶处理器
@@ -130,7 +131,37 @@ func (h *SpouseHandler) GetAll(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	fillSpouseChildrenCounts(h.DB, list)
 	c.JSON(http.StatusOK, list)
+}
+
+// fillSpouseChildrenCounts 子女数（配偶列表页显示关联关系）：生母配偶
+// 记录指向本配偶，或关联成员为生母/与所属成员为父母组合。单配偶未记
+// 生母子女已由 BackfillChildMotherSpouse 归位到 mother_spouse_id。
+func fillSpouseChildrenCounts(db *sql.DB, list []Spouse) {
+	if len(list) == 0 {
+		return
+	}
+	rows, err := db.Query(`SELECT s.id, COUNT(DISTINCT ch.id) FROM spouses s
+		LEFT JOIN members ch ON ch.mother_spouse_id = s.id
+			OR (s.linked_member_id > 0 AND ch.mother_id = s.linked_member_id)
+			OR (s.linked_member_id > 0 AND ch.father_id = s.linked_member_id AND ch.mother_id = s.member_id)
+		GROUP BY s.id`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	counts := map[int64]int{}
+	for rows.Next() {
+		var sid int64
+		var n int
+		if rows.Scan(&sid, &n) == nil {
+			counts[sid] = n
+		}
+	}
+	for i := range list {
+		list[i].ChildrenCount = counts[list[i].ID]
+	}
 }
 
 // Get 获取单个配偶（详情页用：含关联族内成员识别、空字段补齐与子女，见 spouse_linked_member.go）
@@ -167,7 +198,8 @@ func (h *SpouseHandler) Get(c *gin.Context) {
 			FROM spouses WHERE id = ?`, s.ID).Scan(&rawBirthCal, &rawDeathCal)
 		resp.FilledFields = fillSpouseFromMember(&resp.Spouse, linked, rawBirthCal, rawDeathCal)
 	}
-	resp.Children = spouseChildrenOf(h.DB, &resp.Spouse, ownerName, resp.LinkedMemberID)
+	resp.Children, resp.ChildrenMotherUnrecorded = spouseChildrenOf(h.DB, &resp.Spouse, ownerName, resp.LinkedMemberID)
+	resp.OwnerMember, resp.OwnerParents = spouseOwnerRelations(h.DB, &resp.Spouse)
 	// 补齐后再算生肖/婚姻状态（成员记录的卒年补进来后应能推断丧偶）
 	resp.Zodiac = zodiacOf(resp.BirthGregorian, resp.BirthLunar)
 	resp.fillMaritalDerived()
@@ -270,6 +302,8 @@ func (h *SpouseHandler) applyCreate(s *Spouse, changedBy int, changedByName stri
 	// 前端提交的 linked_member_id 不直接入库，一律按互证规则认定。
 	s.LinkedMemberID = 0
 	dbpkg.BackfillSpouseLinkedMembers(tx)
+	// 新增配偶后若该成员仅此一位配偶，其未记生母的子女归此配偶名下
+	dbpkg.BackfillChildMotherSpouse(tx)
 	if err := tx.QueryRow(`SELECT COALESCE(sort_order,0), COALESCE(linked_member_id,0) FROM spouses WHERE id = ?`, id).
 		Scan(&s.SortOrder, &s.LinkedMemberID); err != nil {
 		return nil, err
