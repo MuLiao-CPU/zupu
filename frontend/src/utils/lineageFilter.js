@@ -125,7 +125,116 @@ export function nearestCommonAncestor(parentMap, a, b) {
   return null
 }
 
-// 两人关系文字说明：只报可确算的共祖与代数距离，不编造堂/表称谓
+// 排行字符串 → 序数（长子=1、次子=2、行三=3、幼=99；取不到返回 0）
+export function rankNumber(rank) {
+  const s = String(rank || '').trim()
+  if (!s) return 0
+  const digit = s.match(/\d+/)
+  if (digit) return Number(digit[0]) || 0
+  if (/长|長/.test(s)) return 1
+  if (/次/.test(s)) return 2
+  if (/幼|末/.test(s)) return 99
+  const cn = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }
+  const m = s.match(/[一二三四五六七八九十]+/)
+  if (!m) return 0
+  const t = m[0]
+  if (t === '十') return 10
+  if (t.startsWith('十')) return 10 + (cn[t[1]] || 0)
+  if (t.endsWith('十')) return (cn[t[0]] || 0) * 10
+  if (t.includes('十')) return (cn[t[0]] || 0) * 10 + (cn[t[2]] || 0)
+  return cn[t] || 0
+}
+
+function isFemale(m) { return Number(m && m.gender) === 2 }
+
+// 是否配偶：spouses 记录里互指（spouse_id/id），或共同子女的父/母
+function areSpouses(byId, members, a, b) {
+  for (const [x, y] of [[a, b], [b, a]]) {
+    const sps = byId.get(x) && byId.get(x).spouses
+    if (Array.isArray(sps) && sps.some(s => Number(s && (s.spouse_id ?? s.id)) === y)) return true
+  }
+  return (members || []).some(m => m &&
+    ((Number(m.father_id) === a && Number(m.mother_id) === b) ||
+     (Number(m.father_id) === b && Number(m.mother_id) === a)))
+}
+
+// 旁系前缀：距共祖 1 代无前缀，2 堂，3 从堂，4 及更远族
+function collateralPrefix(d) {
+  if (d <= 1) return ''
+  if (d === 2) return '堂'
+  if (d === 3) return '从堂'
+  return '族'
+}
+
+// 以 base 为基准，other 是 base 的什么称呼。算不出返回 ''
+function titleOf(byId, members, parentMap, base, other) {
+  const r = nearestCommonAncestor(parentMap, base, other)
+  if (!r) return ''
+  const a = r.distA // base 上行到共祖代数
+  const b = r.distB // other 上行到共祖代数
+  const female = isFemale(byId.get(other))
+  // 直系长辈
+  if (b === 0) {
+    const male = ['父亲', '祖父', '曾祖父', '高祖父', '天祖父', '烈祖父', '太祖父', '远祖父', '鼻祖父']
+    const fem = ['母亲', '祖母', '曾祖母', '高祖母', '天祖母', '烈祖母', '太祖母', '远祖母', '鼻祖母']
+    return (female ? fem : male)[a - 1] || `远祖（上${a}代）`
+  }
+  // 直系晚辈
+  if (a === 0) {
+    const male = ['儿子', '孙子', '曾孙', '玄孙', '来孙', '晜孙', '仍孙', '云孙', '耳孙']
+    const fem = ['女儿', '孙女', '曾孙女', '玄孙女', '来孙女', '晜孙女', '仍孙女', '云孙女', '耳孙女']
+    return (female ? fem : male)[b - 1] || `远孙（下${b}代）`
+  }
+  // 长幼比较：共祖之下第一代（path 末位前一位）的排行，other 侧 vs base 侧
+  const rankBaseSide = rankNumber(byId.get(r.pathA[a - 1]) && byId.get(r.pathA[a - 1]).rank)
+  const rankOtherSide = rankNumber(byId.get(r.pathB[b - 1]) && byId.get(r.pathB[b - 1]).rank)
+  const senior = rankBaseSide && rankOtherSide && rankOtherSide !== rankBaseSide
+    ? (rankOtherSide < rankBaseSide ? 1 : -1) : 0 // 1=other 侧居长，-1=居幼，0=排行未记/不明
+  const diff = a - b // >0 other 高辈，<0 other 低辈
+  if (diff === 0) {
+    const prefix = collateralPrefix(a)
+    if (senior === 0) return prefix + (female ? '姐妹' : '兄弟')
+    return prefix + (female ? (senior > 0 ? '姐' : '妹') : (senior > 0 ? '兄' : '弟'))
+  }
+  if (diff > 0) {
+    const prefix = collateralPrefix(b)
+    if (female) {
+      const stem = ['姑母', '姑祖母', '姑曾祖母', '姑高祖母'][diff - 1]
+      return stem ? prefix + stem : `${prefix}从祖母（高${diff}辈）`
+    }
+    // 伯/叔按长幼，排行不明用「叔伯」
+    const boShu = senior === 0 ? '叔伯' : (senior > 0 ? '伯' : '叔')
+    const stem = diff === 1
+      ? (senior === 0 ? '叔伯' : boShu + (prefix ? '' : '父'))
+      : (['祖父', '曾祖父', '高祖父'][diff - 2] ? boShu + ['祖父', '曾祖父', '高祖父'][diff - 2] : '')
+    return stem ? prefix + stem : `${prefix}从祖父（高${diff}辈）`
+  }
+  const down = -diff
+  const prefix = collateralPrefix(a)
+  const stem = (female
+    ? ['侄女', '侄孙女', '曾侄孙女', '玄侄孙女']
+    : ['侄', '侄孙', '曾侄孙', '玄侄孙'])[down - 1]
+  return stem ? prefix + stem + (!prefix && down === 1 && !female ? '子' : '') : `${prefix}族孙辈（低${down}辈）`
+}
+
+// 两人称谓：{ bOfA: 乙是甲的…, aOfB: 甲是乙的… }；夫妻单列，算不出为空串
+export function kinshipTitle(members, parentMap, a, b) {
+  const byId = new Map((members || []).map(m => [Number(m && m.id), m]))
+  const A = Number(a); const B = Number(b)
+  if (!A || !B || A === B) return { bOfA: '', aOfB: '' }
+  if (areSpouses(byId, members, A, B)) {
+    return {
+      bOfA: isFemale(byId.get(B)) ? '妻子' : '丈夫',
+      aOfB: isFemale(byId.get(A)) ? '妻子' : '丈夫'
+    }
+  }
+  return {
+    bOfA: titleOf(byId, members, parentMap, A, B),
+    aOfB: titleOf(byId, members, parentMap, B, A)
+  }
+}
+
+// 两人关系文字说明：共祖与代数距离 + 称谓（乙是甲的…/甲是乙的…）
 export function relationText(members, parentMap, a, b) {
   const byId = new Map((members || []).map(m => [Number(m && m.id), m]))
   const nameOf = (id) => memberName(byId.get(Number(id))) || ('#' + id)
@@ -135,15 +244,20 @@ export function relationText(members, parentMap, a, b) {
   }
   if (!a || !b) return ''
   if (Number(a) === Number(b)) return `${nameOf(a)} 与本人为同一人`
+  const kin = kinshipTitle(members, parentMap, a, b)
+  const kinText = kin.bOfA && kin.aOfB
+    ? `；称谓：${nameOf(b)} 是 ${nameOf(a)} 的${kin.bOfA}，${nameOf(a)} 是 ${nameOf(b)} 的${kin.aOfB}` : ''
   const r = nearestCommonAncestor(parentMap, a, b)
-  if (!r) return `${nameOf(a)} 与 ${nameOf(b)} 在本谱内无共同祖先（不同支/外姓入谱）`
+  if (!r) return kinText
+    ? `${nameOf(a)} 与 ${nameOf(b)} 为夫妻${kinText}`
+    : `${nameOf(a)} 与 ${nameOf(b)} 在本谱内无共同祖先（不同支/外姓入谱）`
   const anc = nameOf(r.ancestorId)
   const ancGen = genOf(r.ancestorId)
-  if (r.distA === 0) return `${nameOf(a)} 是 ${nameOf(b)} 的直系祖先，相隔 ${r.distB} 代`
-  if (r.distB === 0) return `${nameOf(b)} 是 ${nameOf(a)} 的直系祖先，相隔 ${r.distA} 代`
+  if (r.distA === 0) return `${nameOf(a)} 是 ${nameOf(b)} 的直系祖先，相隔 ${r.distB} 代${kinText}`
+  if (r.distB === 0) return `${nameOf(b)} 是 ${nameOf(a)} 的直系祖先，相隔 ${r.distA} 代${kinText}`
   const sameGen = r.distA === r.distB
   return `共祖：${anc}${ancGen ? '（' + ancGen + '）' : ''}；${nameOf(a)} 距共祖 ${r.distA} 代，${nameOf(b)} 距共祖 ${r.distB} 代` +
-    (sameGen ? '，两人同辈' : `，两人相差 ${Math.abs(r.distA - r.distB)} 辈`)
+    (sameGen ? '，两人同辈' : `，两人相差 ${Math.abs(r.distA - r.distB)} 辈`) + kinText
 }
 
 // 五服内亲属集合（以本人为中心，不含本人）：
