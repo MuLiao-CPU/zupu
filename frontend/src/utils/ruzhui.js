@@ -23,14 +23,23 @@ export function isRuzhui(m) {
   return /[赘贅贄]/.test(ct)
 }
 
-// 配偶记录 spouse_id 指向的本谱女性成员 id（无子女时妻的兜底来源）
+// 配偶记录 linked_member_id 指向的本谱女性成员 id（无子女时妻的兜底来源）。
+// 两个方向都认：他名下的配偶记录 linked 指向妻，或妻名下的配偶记录 linked 指向他
+//（一人两 ID 时两边记录都在，任一边命中即可；旧字段 spouse_id 兼容保留）。
 function spouseMemberWifeId(m, members) {
-  if (!m || !Array.isArray(m.spouses)) return 0
-  const byId = new Map((members || []).map(x => [Number(x && x.id), x]))
-  for (const s of m.spouses) {
-    const sid = Number(s && s.spouse_id) || 0
+  if (!m) return 0
+  const list = members || []
+  const byId = new Map(list.map(x => [Number(x && x.id), x]))
+  for (const s of (Array.isArray(m.spouses) ? m.spouses : [])) {
+    const sid = Number(s && (s.linked_member_id || s.spouse_id)) || 0
     const w = sid && byId.get(sid)
     if (w && Number(w.gender) === 2) return sid
+  }
+  for (const x of list) {
+    if (!x || Number(x.gender) !== 2 || !Array.isArray(x.spouses)) continue
+    for (const s of x.spouses) {
+      if (Number(s && s.linked_member_id) === Number(m.id)) return Number(x.id)
+    }
   }
   return 0
 }

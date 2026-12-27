@@ -7,13 +7,13 @@
 // 排序：世代最上（generation 最小）→ 支系后代最多（主支）→ id 最小。
 // 返回：每个纪别的主根 id 集合（大小 0~2）。
 import { lineageParentId } from './lineage.js'
-import { isRuzhui } from './ruzhui.js'
+import { isRuzhui, ruzhuiHangParents } from './ruzhui.js'
 
 function recordTypeOf(m) {
   return m && m.record_type === '外纪' ? '外纪' : '内纪'
 }
 
-export function pickMainRootIds(list) {
+export function pickMainRootIds(list, ruzhuiHangOn = true) {
   const arr = Array.isArray(list) ? list : []
   const idMap = new Map()
   for (const m of arr) {
@@ -42,9 +42,11 @@ export function pickMainRootIds(list) {
     }
     return n
   }
+  // 疑似入赘挂岳父后也不是根（开关关时恢复原样）
+  const hang = ruzhuiHangParents(arr, ruzhuiHangOn)
   const best = new Map()
   for (const m of arr) {
-    if (!m || isRuzhui(m)) continue
+    if (!m || isRuzhui(m) || hang.has(Number(m.id))) continue
     const id = Number(m.id)
     const pid = lineageParentId(m)
     const dad = pid ? idMap.get(pid) : null

@@ -44,6 +44,7 @@
             <div class="info-item" v-if="member.zodiac"><span class="label">生肖</span><span>{{ member.zodiac }}</span></div>
             <div class="info-item"><span class="label">宗法类型</span><span>{{ member.clan_type }}</span></div>
             <div class="info-item" v-if="isRuzhui(member)"><span class="label">入赘</span><span>赘婿（不列始祖）</span></div>
+            <div class="info-item" v-if="ruzhuiHangFatherInLaw"><span class="label">挂靠岳父</span><span class="clickable" @click="goMember(ruzhuiHangFatherInLaw.id)">{{ ruzhuiHangFatherInLaw.name }}<em class="derived-tag">入赘承岳父一门，子女沿此线</em></span></div>
             <div class="info-item" v-for="sp in partnerItems" :key="'partner'+sp.key"><span class="label">{{ spouseCardTitle }}</span><span class="clickable" @click="sp.memberId ? goMember(sp.memberId) : goSpouse(sp.spouseId)">{{ sp.name }}<em v-if="sp.generation" class="derived-tag">第{{ sp.generation }}世</em></span></div>
             <div class="info-item" v-if="!isRuzhui(member) && ruzhuiSuspectWifeMember"><span class="label">疑似入赘</span><span>无生父，子女母亲为「{{ ruzhuiSuspectWifeName }}」（本谱女性）；未标入赘时谱书可能视为该支始祖</span></div>
             <div class="info-item"><span class="label">族谱分类</span><span>{{ member.record_type || '内纪' }}</span></div>
@@ -238,7 +239,7 @@
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
             <span class="child-sub">{{ ch.generation_word ? `字辈${ch.generation_word}` : '' }} {{ ch.gender === 1 ? '儿子' : ch.gender === 2 ? '女儿' : genderText(ch.gender) }}</span>
             <span class="child-sub" v-if="childMother(ch)">{{ childMother(ch).label }} <span class="clickable" @click="childMother(ch).memberId ? goMember(childMother(ch).memberId) : goSpouse(childMother(ch).spouseId)">{{ childMother(ch).name }}</span></span>
-            <el-tag v-if="ch.child_adopt_kind" size="small" :type="ch.child_adopt_kind === '出继' ? 'info' : 'warning'" style="margin-left:6px">{{ ch.child_adopt_kind === '出继' ? '出继' : (ch.child_adopt_kind === '养父' || ch.child_adopt_kind === '养母' ? (ch.gender === 2 ? '义女' : '义子') : (ch.gender === 2 ? '嗣女' : '嗣子')) }}</el-tag>
+            <el-tag v-if="ch.child_adopt_kind" size="small" :type="ch.child_adopt_kind === '出继' ? 'info' : 'warning'" style="margin-left:6px">{{ ch.child_adopt_kind === '出继' ? '出继' : (ch.child_adopt_kind === '入赘' ? '女婿（入赘）' : (ch.child_adopt_kind === '养父' || ch.child_adopt_kind === '养母' ? (ch.gender === 2 ? '义女' : '义子') : (ch.gender === 2 ? '嗣女' : '嗣子'))) }}</el-tag>
             <el-tag v-if="childSideLabel(ch)" size="small" :type="ch.lineage_side === '嗣父' ? 'warning' : 'info'" style="margin-left:6px">{{ childSideLabel(ch) }}</el-tag>
           </div>
           <!-- 承嗣祖辈名下：嗣孙Y（多位用「、」） -->
@@ -596,7 +597,7 @@ import AccountPwDialog from '../components/AccountPwDialog.vue'
 import { genderText } from '../utils/gender'
 import MemberEditDialog from '../components/MemberEditDialog.vue'
 import { isJiantiao, zuNames, childRoomLabel } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiWife, ruzhuiSuspectWife } from '../utils/ruzhui'
+import { isRuzhui, ruzhuiWife, ruzhuiSuspectWife, ruzhuiHangParents } from '../utils/ruzhui'
 import { normalizeMemberGeneration } from '../utils/memberGeneration'
 import { MARITAL_OPTIONS, sortSpousesByOrder, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, spouseMarkSuffix, parseSpouseSortOrder, spouseOrderRange, spouseTypeRank } from '../utils/spouseStatus'
 
@@ -705,6 +706,15 @@ const ruzhuiSuspectWifeName = computed(() => {
   const w = ruzhuiSuspectWifeMember.value
   if (!w) return ''
   return w.name || ((w.surname || '') + (w.given_name || '')) || '（无姓名）'
+})
+// 入赘挂岳父：开关开时女婿页显示挂靠的岳父（上级），与树图/谱书同一口径
+const ruzhuiHangOn = ref(true)
+const ruzhuiHangFatherInLaw = computed(() => {
+  const hang = ruzhuiHangParents(allMembers.value, ruzhuiHangOn.value)
+  const info = hang.get(Number(member.id))
+  if (!info) return null
+  const fil = (allMembers.value || []).find(m => Number(m.id) === info.fatherInLawId)
+  return fil ? { id: fil.id, name: fil.name || ((fil.surname || '') + (fil.given_name || '')) } : null
 })
 const relations = ref({})
 const RELATION_GROUP_ORDER = ['父母', '祖父母', '外祖父母', '曾祖父母', '外曾祖父母', '高祖父', '妻子', '丈夫', '配偶', '岳父母', '公婆', '妻族', '子女', '儿媳女婿', '孙子女', '外孙子女', '曾孙', '外曾孙', '曾外孙', '玄孙', '外玄孙', '玄外孙', '兄弟', '姐妹', '叔伯', '姑姑', '舅舅', '姨', '伯母婶婶', '姑父', '舅母', '姨父', '嫂子弟媳', '姐夫妹夫', '堂伯叔', '堂姑', '表伯叔', '表姑', '堂兄弟姐妹', '姑表兄弟姐妹', '舅表兄弟姐妹', '姨表兄弟姐妹', '侄子', '侄女', '外甥', '外甥女', '堂侄', '表侄', '侄孙']
@@ -1029,6 +1039,7 @@ async function load() {  try {
     familySurname.value = fsData.family_surname || ''
     allowForeignSurname.value = !!fsData.allow_foreign_surname
     compoundSurnames.value = fsData.compound_surnames || []
+    ruzhuiHangOn.value = fsData.ruzhui_hang_father_in_law !== false
   } catch (e) { /* ignore */ }
   loadBioCount()
   const { data } = await api.get(`/members/${memberId}/detail`)
@@ -1036,7 +1047,7 @@ async function load() {  try {
   spouses.value = data.spouses || []
   const ch = await api.get(`/members/${memberId}/children`)
   children.value = ch.data
-  const all = await api.get('/members')
+  const all = await api.get('/members/with-spouses') // 带配偶互链：无子女入赘也能推断妻/挂靠岳父
   allMembers.value = all.data
   try {
     const { data: bData } = await api.get('/branches')

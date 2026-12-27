@@ -63,6 +63,7 @@ import { safeGeneration } from '../utils/memberGeneration'
 import { lineageParentId } from '../utils/lineage'
 import { rankNum, compareSiblings } from '../utils/rank'
 import { adoptMarksOf, adoptRowsAll, adoptRowColor, adoptRowLabel, adoptDisplayRow, isJiantiao, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
+import { ruzhuiHangParents } from '../utils/ruzhui'
 
 const STORAGE_KEY = 'zupu_data_v4'
 
@@ -95,6 +96,7 @@ const syncDeleted = ref([])
 const syncShiftWarn = ref('')
 
 let familySurname = ''
+let ruzhuiHangOn = true // 入赘挂岳父开关（后台设置，默认开）
 let familyName = ''
 let cachedMembers = []
 let cachedGw = []
@@ -166,6 +168,14 @@ function adoptRelFromRows(rows) {
 function buildAdoptSonsMap(members) {
   const ids = new Set(members.map(m => m.id))
   const map = new Map()
+  // 入赘女婿挂岳父名下：岳父卡片注「女婿X（入赘）」（与嗣子注记同一位置）
+  for (const [silId, info] of ruzhuiHangParents(members, ruzhuiHangOn)) {
+    const sil = members.find(m => m.id === silId)
+    if (!sil || !ids.has(info.fatherInLawId)) continue
+    const nm = sil.name || ((sil.surname || '') + (sil.given_name || ''))
+    if (!map.has(info.fatherInLawId)) map.set(info.fatherInLawId, [])
+    map.get(info.fatherInLawId).push({ label: '女婿' + nm + '（入赘）', color: '', title: '入赘承岳父一门' })
+  }
   for (const m of members) {
     const rows = adoptRowsAll(m)
     if (!rows.length) continue
@@ -263,6 +273,7 @@ function buildTree(members, mode, branchId, extraIds) {
     holders.push(node)
     return node
   }
+  const ruzhuiHang = ruzhuiHangParents(filtered, ruzhuiHangOn)
   filtered.forEach(m => {
     const hang = adoptHangSlots(m, id => ids.has(id))
     const plan = hang.plan
@@ -275,7 +286,11 @@ function buildTree(members, mode, branchId, extraIds) {
         const node = makeNode(m, 'm' + m.id, roomForChildren !== undefined ? { roomId: roomForChildren } : {})
         pos.self = node
         if (s.roomId > 0) pos.rooms.set(s.roomId, node)
-        pending.push({ node, fatherId: s.fatherId, rel: s.rel, roomId: Number(m.lineage_adoption_id) || 0 })
+        // 入赘挂岳父：女婿节点挂岳父下、子女顺线；只是显示挂靠，
+        // 同步时 planTree/doSync 按挂靠映射还原生父，绝不把岳父写成生父。
+        const rh = ruzhuiHang.get(Number(m.id))
+        if (rh && ids.has(rh.fatherInLawId)) node.ruzhuiHang = true
+        pending.push({ node, fatherId: rh && ids.has(rh.fatherInLawId) ? rh.fatherInLawId : s.fatherId, rel: s.rel, roomId: Number(m.lineage_adoption_id) || 0 })
       } else if (s.slot === 'bio') {
         // 生父支副本：这一份下面挂的是「本房/生父房」的子嗣（房号 0）
         const node = makeNode(m, `m${m.id}#out`, { roomId: 0, copyOf: 'm' + m.id })
@@ -348,6 +363,7 @@ async function loadZupuFromSystem() {
     cachedGw = gwRes.data || []
     familyName = famRes.data.family_name || '族谱'
     familySurname = surnameRes.data.family_surname || ''
+    ruzhuiHangOn = surnameRes.data.ruzhui_hang_father_in_law !== false
     branches.value = brRes.data || []
     rebuildTree()
   } catch (e) {
@@ -720,6 +736,8 @@ function genFloor() { return viewMode.value === '外纪' ? 0 : 1 }
 
 function planTree(tree, existing, minGen = 1) {
   const out = new Map()
+  // 入赘挂岳父只是显示挂靠：女婿挂在岳父下不算「换父亲」，世代/排行都不动
+  const ruzhuiHang = ruzhuiHangParents([...existing.values()], ruzhuiHangOn)
   const memberOf = n => {
     // 副本 id（m4#out / m4#f12）也指向同一成员：世代/排行规划按本人算，但 doSync 不会改副本本人
     const mm = MEMBER_NODE_RE.exec(n.id || '')
@@ -748,7 +766,7 @@ function planTree(tree, existing, minGen = 1) {
       let delta = 0
       if (cm) {
         const d = dbGen.has(c.id) ? dbGen.get(c.id) : minGen
-        const moved = parentMemberId != null && lineageParentId(cm) !== parentMemberId
+        const moved = parentMemberId != null && lineageParentId(cm) !== parentMemberId && !(ruzhuiHang.get(cm.id) && ruzhuiHang.get(cm.id).fatherInLawId === parentMemberId)
         if (parentMemberId != null && (moved || parentDelta !== 0)) {
           g = moved ? (parentGen == null ? d : parentGen + 1) : d + parentDelta
           delta = g - d
@@ -796,7 +814,13 @@ function planTree(tree, existing, minGen = 1) {
 
   // 4) 兄弟次序 → rank
   function planRanks(node) {
-    const kids = node.children || []
+    // 女婿不占岳父子嗣排行：排行规划时剔除挂靠的女婿节点
+    const kids = (node.children || []).filter(c => {
+      const mm = MEMBER_NODE_RE.exec(c.id || '')
+      const rh = mm && ruzhuiHang.get(parseInt(mm[1], 10))
+      const pm = MEMBER_NODE_RE.exec(node.id || '')
+      return !(rh && pm && rh.fatherInLawId === parseInt(pm[1], 10))
+    })
     if (kids.length >= 2) {
       const items = kids.map(c => ({ c, m: memberOf(c) }))
       const curOrder = items.filter(x => x.m).map(x => x.m.id)
@@ -814,7 +838,7 @@ function planTree(tree, existing, minGen = 1) {
         })
       }
     }
-    kids.forEach(planRanks)
+    ;(node.children || []).forEach(planRanks)
   }
   planRanks(tree)
 
@@ -917,6 +941,7 @@ async function doSync() {
     const newMemberIds = new Set()      // 本次新建的成员（「添加父母」建出来的父亲）
     const spouseListOf = new Map()      // memberId → 同步后的配偶列表
 
+    const ruzhuiHang = ruzhuiHangParents([...existing.values()], ruzhuiHangOn)
     async function walk(node, fatherId) {
       const parentIsFemale = node && node.gender === 'f'
       const parentIsCopy = isCopyNodeId(node && node.id)
@@ -953,7 +978,10 @@ async function doSync() {
             const fatherSpouses = spouseListOf.get(fatherId) || []
             if (fatherSpouses.length) ctx.motherSpouseId = fatherSpouses[0].id
           }
-          if (await updateMember(memberId, child, fatherId, existing.get(memberId), ctx)) updated++
+          // 入赘挂岳父只是显示挂靠：同步时生父还原为库里原值，绝不把岳父写成生父
+          const rh = ruzhuiHang.get(memberId)
+          const effFatherId = (rh && rh.fatherInLawId === fatherId) ? lineageParentId(existing.get(memberId)) : fatherId
+          if (await updateMember(memberId, child, effFatherId, existing.get(memberId), ctx)) updated++
         } else {
           curId = await createMember(child, fatherId, ctx, (existing.get(fatherId) || {}).generation)
           if (curId) {

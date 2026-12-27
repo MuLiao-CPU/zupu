@@ -75,7 +75,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiMark } from '../utils/ruzhui'
+import { isRuzhui, ruzhuiMark, ruzhuiHangParents } from '../utils/ruzhui'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { lineageParentId } from '../utils/lineage'
 import { compareSiblings } from '../utils/rank'
@@ -99,6 +99,7 @@ const errMsg = ref('')
 const loadErr = ref('')
 const loading = ref(false)
 const inferMotherLocal = ref(false)
+const ruzhuiHangOn = ref(true) // 入赘挂岳父开关（后台设置，默认开）
 const inferMother = computed(() => (props.inferMother === null ? inferMotherLocal.value : !!props.inferMother))
 
 /* ===== 纸张几何：1 SVG 单位 = 1 纸面 px =====
@@ -159,12 +160,12 @@ function rankChars(m) {
   return Array.from(s.replace(/^(行|第|排行|排)/, '行'))
 }
 // 标注：迁居失联 / 出继·入继·收养 / 无嗣（与「纯文字连线」大方块图同一套文案）
-function markCols(m, hasKids) {
+function markCols(m, hasKids, hungRuzhui = false) {
   let mark = ''
   if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false)
   else if (m.adopt_father_id) mark = adoptInMark(m, lineageParentId(m) > 0)
   else if (hasZu(m)) mark = zuMark(m)
-  else if (isRuzhui(m)) mark = ruzhuiMark(m)
+  else if (isRuzhui(m) || hungRuzhui) mark = ruzhuiMark({ ...m, _ruzhuiHang: hungRuzhui })
   else if (m.no_heir && !hasKids) mark = '无嗣'
   const cols = []
   String(mark).split('，').filter(Boolean).forEach((ph) => {
@@ -185,9 +186,16 @@ const pages = computed(() => {
     if (!list.length) return []
     const genOf = m => Number(m.generation) || 0
     const byId = new Map(list.map(m => [m.id, m]))
+    // 入赘挂岳父：女婿挂岳父名下、子女顺线，不再独立成房/当根；开关关恢复原样
+    const hang = ruzhuiHangParents(list, ruzhuiHangOn.value)
+    const parentOf = (m) => {
+      if (!m) return 0
+      const h = hang.get(Number(m.id))
+      return h ? h.fatherInLawId : parentOf(m)
+    }
     const childrenOf = new Map()
     list.forEach((m) => {
-      const f = lineageParentId(m)
+      const f = parentOf(m)
       if (!byId.has(f)) return
       if (!childrenOf.has(f)) childrenOf.set(f, [])
       childrenOf.get(f).push(m)
@@ -196,7 +204,7 @@ const pages = computed(() => {
     // （连线要从各自配偶名下引出，组必须连续，否则不同组的横线必然交叉）
     // 组内按统一口径 utils/rank.js（排行 → 出生 → id）；规则与各世系视图共用 utils/spouseGroups.js。
     const motherGroupIndex = (m) => {
-      const f = byId.get(lineageParentId(m))
+      const f = byId.get(parentOf(m))
       if (!f) return 0
       return motherGroupIndexOf(m, f, { infer: inferMother.value })
     }
@@ -231,7 +239,7 @@ const pages = computed(() => {
     const rpInk = id => { const p = spousePlan(id); return p.length ? p[p.length - 1].right + 4 : 10 }   // 名字右侧（配偶列）占宽
     const lfInk = id => {                                                              // 名字左侧（排行/标注列）占宽
       const rk2 = rankChars(byId.get(id) || {}).length ? 23 : 0
-      const mk = markCols(byId.get(id) || {}, kidsOf(id).length > 0).length
+      const mk = markCols(byId.get(id) || {}, kidsOf(id).length > 0, hang.has(Number(id))).length
       return mk ? Math.max(rk2, 38.5 + 14 * (mk - 1)) : rk2
     }
 
@@ -252,7 +260,7 @@ const pages = computed(() => {
         nx.set(id, cx)
         cursor = Math.max(cursor, cx + rpInk(id) + COL_GAP)
       }
-      const rootsIn = ids.filter(id => !set.has(lineageParentId(byId.get(id))))
+      const rootsIn = ids.filter(id => !set.has(parentOf(byId.get(id))))
       rootsIn.forEach((r, i) => { if (i) cursor += 20; place(r) })
       const xmin = Math.min(...ids.map(id => nx.get(id) - lfInk(id)))
       const xmax = Math.max(...ids.map(id => nx.get(id) + rpInk(id)))
@@ -271,7 +279,7 @@ const pages = computed(() => {
       }
       const set = new Set(ids)
       const kidsIn = id => kidsOf(id).filter(k => set.has(k.id)).map(k => k.id)
-      const root = ids.find(id => !set.has(lineageParentId(byId.get(id))))
+      const root = ids.find(id => !set.has(parentOf(byId.get(id))))
       let node = root
       let guard = 0
       while (node && guard++ < 40) {
@@ -565,7 +573,7 @@ const pages = computed(() => {
         const nodes = b.ids.map((id) => {
           const m = byId.get(id)
           const rankCharsOf = rankChars(m)
-          const markColsOf = markCols(m, kidsOf(id).length > 0)
+          const markColsOf = markCols(m, kidsOf(id).length > 0, hang.has(Number(id)))
           const spousesOf = spousePlan(id)
           const x = ax(id)
           let lx = x - nameHalf, rx = x + nameHalf
@@ -612,7 +620,7 @@ const pages = computed(() => {
           myNodes.forEach((sb, i) => {
             const b = myBlocks[i]
             const set = new Set(b.ids)
-            b.ids.filter(id => !set.has(lineageParentId(byId.get(id)))).forEach((id) => {
+            b.ids.filter(id => !set.has(parentOf(byId.get(id)))).forEach((id) => {
               const n = sb.nodes.find(x => x.id === id)
               if (n) headNodes.push(n)
             })
@@ -816,11 +824,12 @@ onMounted(async () => {
   loading.value = true
   loadErr.value = ''
   // 全局开关「无母归正配」（默认关）：宿主没传 prop 时自己取一次
-  if (props.inferMother === null) {
-    api.get('/settings/family-surname')
-      .then(({ data }) => { inferMotherLocal.value = !!(data && data.mother_default) })
-      .catch(() => {})
-  }
+  api.get('/settings/family-surname')
+    .then(({ data }) => {
+      if (props.inferMother === null) inferMotherLocal.value = !!(data && data.mother_default)
+      ruzhuiHangOn.value = !data || data.ruzhui_hang_father_in_law !== false
+    })
+    .catch(() => {})
   try {
     if (Array.isArray(props.membersIn) && props.membersIn.length) {
       members.value = props.membersIn

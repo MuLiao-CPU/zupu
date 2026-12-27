@@ -184,6 +184,34 @@ func (h *MemberHandler) Children(c *gin.Context) {
 		kept = append(kept, ch)
 	}
 	children = kept
+	// 入赘挂岳父（开关开时）：岳父页子女栏含女婿并标「入赘」，子女沿女婿线；
+	// 女婿生父数据不动，只是显示层挂靠。开关关恢复原样（不列）。
+	if RuzhuiHangFatherInLaw(h.DB) {
+		seen := map[int64]bool{}
+		for _, ch := range children {
+			seen[ch.ID] = true
+		}
+		for silID, info := range ruzhuiHangFromDB(h.DB) {
+			if info.FatherInLawID != id || seen[silID] {
+				continue
+			}
+			var m Member
+			err := h.DB.QueryRow(`SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
+				rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id,
+				birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
+				lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, lineage_side, COALESCE(lineage_adoption_id,0)
+				FROM members WHERE id = ?`, silID).Scan(&m.ID, &m.Generation, &m.Branch, &m.BranchID, &m.Surname, &m.GivenName, &m.Name, &m.Zi, &m.Hao,
+				&m.GenerationWord, &m.Rank, &m.Gender, &m.FatherID, &m.MotherID, &m.MotherSpouseID,
+				&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
+				&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.Lifespan,
+				&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.LineageSide, &m.LineageAdoptionID)
+			if err != nil {
+				continue
+			}
+			m.ChildAdoptKind = "入赘"
+			children = append(children, m)
+		}
+	}
 	applyMemberBioTexts(children, memberBioTextMap(h.DB))
 	applyParentRefFixList(h.DB, children) // 父母字段规范化（只改响应）
 	viewerID := FindMemberByName(h.DB, c.GetString("username"))

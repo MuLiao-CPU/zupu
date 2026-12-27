@@ -59,7 +59,7 @@ import { ref, computed, onMounted } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiMark } from '../utils/ruzhui'
+import { isRuzhui, ruzhuiMark, ruzhuiHangParents } from '../utils/ruzhui'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { lineageParentId } from '../utils/lineage'
 import { compareSiblings } from '../utils/rank'
@@ -67,6 +67,7 @@ import BookPageChrome from './BookPageChrome.vue'
 
 defineProps({ tanghao: { type: String, default: '族譜' } })
 const members = ref([])
+const ruzhuiHangOn = ref(true) // 入赘挂岳父开关（后台设置，默认开）
 const errMsg = ref('')
 // 紧凑排版：半幅内先自右向左并排、摆满一棚再换棚（关掉 = 一块占一棚，一页两块，版面更疏）
 
@@ -108,12 +109,12 @@ function rankChars(m) {
   return Array.from(s.replace(/^(行|第|排行|排)/, '行'))
 }
 // 标注：迁居失联 / 出继·入继·收养 / 无嗣（与「纯文字连线」大方块图同一套文案）
-function markCols(m, hasKids) {
+function markCols(m, hasKids, hungRuzhui = false) {
   let mark = ''
   if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false)
   else if (m.adopt_father_id) mark = adoptInMark(m, lineageParentId(m) > 0)
   else if (hasZu(m)) mark = zuMark(m)
-  else if (isRuzhui(m)) mark = ruzhuiMark(m)
+  else if (isRuzhui(m) || hungRuzhui) mark = ruzhuiMark({ ...m, _ruzhuiHang: hungRuzhui })
   else if (m.no_heir && !hasKids) mark = '无嗣'
   const cols = []
   String(mark).split('，').filter(Boolean).forEach((ph) => {
@@ -134,9 +135,16 @@ const pages = computed(() => {
     if (!list.length) return []
     const genOf = m => Number(m.generation) || 0
     const byId = new Map(list.map(m => [m.id, m]))
+    // 入赘挂岳父：女婿挂岳父名下、子女顺线，不再独立成房/当根；开关关恢复原样
+    const hang = ruzhuiHangParents(list, ruzhuiHangOn.value)
+    const parentOf = (m) => {
+      if (!m) return 0
+      const h = hang.get(Number(m.id))
+      return h ? h.fatherInLawId : parentOf(m)
+    }
     const childrenOf = new Map()
     list.forEach((m) => {
-      const f = lineageParentId(m)
+      const f = parentOf(m)
       if (!byId.has(f)) return
       if (!childrenOf.has(f)) childrenOf.set(f, [])
       childrenOf.get(f).push(m)
@@ -196,7 +204,7 @@ const pages = computed(() => {
         // 父比子女宽时，把游标推到父的右沿之后，免得下一个子树压上来
         cursor = Math.max(cursor, cx + rpOf(id) + COL_GAP)
       }
-      const rootsIn = ids.filter(id => !set.has(lineageParentId(byId.get(id))))
+      const rootsIn = ids.filter(id => !set.has(parentOf(byId.get(id))))
       rootsIn.forEach((r, i) => { if (i) cursor += 20; place(r, 0) })
       const natW = Math.max(...ids.map(id => nx.get(id) + rpOf(id))) + 8
       // ② 超过一带宽就按 x 折成上下几带
@@ -238,8 +246,8 @@ const pages = computed(() => {
     rawBlocks.forEach((b) => {
       const one = laid(b.ids)
       const set = new Set(b.ids)
-      const headId = b.ids.find(id => !set.has(lineageParentId(byId.get(id)))) || b.ids[0]
-      pieces.push({ ...b, ...one, headId, parentId: lineageParentId(byId.get(headId)) })
+      const headId = b.ids.find(id => !set.has(parentOf(byId.get(id)))) || b.ids[0]
+      pieces.push({ ...b, ...one, headId, parentId: parentOf(byId.get(headId)) })
     })
 
     /* ===== 4. 生成绘制数据（节点 / 连线 / 世代行）；跨带的父子线在两条带之间绕过去 ===== */
@@ -250,7 +258,7 @@ const pages = computed(() => {
         const m = byId.get(id)
         return {
           id, x: b.L.X.get(id), top: b.L.Y.get(id),
-          chars: Array.from(nm(m)), rankChars: rankChars(m), markCols: markCols(m, kidsOf(id).length > 0),
+          chars: Array.from(nm(m)), rankChars: rankChars(m), markCols: markCols(m, kidsOf(id).length > 0, hang.has(Number(id))),
           spouses: (m.spouses || []).map(sp => ({
             chars: Array.from(sp.name || ((sp.surname || '') + (sp.given_name || '')) || '氏'),
             typeChars: Array.from((sp.type || '配') + (spouseMaritalMark(sp) ? '（' + spouseMaritalMark(sp) + '）' : ''))
@@ -382,6 +390,9 @@ function goBack() {
 }
 
 onMounted(async () => {
+  api.get('/settings/family-surname')
+    .then(({ data }) => { ruzhuiHangOn.value = !data || data.ruzhui_hang_father_in_law !== false })
+    .catch(() => {})
   try {
     const { data } = await api.get('/members/with-spouses')
     members.value = data || []

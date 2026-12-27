@@ -337,7 +337,7 @@ import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { motherSpouseOf } from '../utils/spouseGroups'
 import { lineageParentId } from '../utils/lineage'
-import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife } from '../utils/ruzhui'
+import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife, ruzhuiHangParents } from '../utils/ruzhui'
 import { pickMainRootIds } from '../utils/mainRoot'
 import { compareSiblings } from '../utils/rank'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
@@ -415,6 +415,7 @@ const isLand = computed(() => props.orient === 'landscape')
 
 const book = ref(null)
 const members = ref([])
+const ruzhuiHangOn = ref(true) // 入赘挂岳父开关（后台设置，默认开）
 const familyName = ref('')
 const branchList = ref([])
 const surname = ref('')
@@ -1160,10 +1161,22 @@ const people = computed(() => {
   // 建索引：挂父子、区分儿女
   const idMap = {}
   list.forEach(m => {
-    idMap[m.id] = { ...m, sons: [], daughters: [] }
+    idMap[m.id] = { ...m, sons: [], daughters: [], ruzhuiSons: [] }
   })
+  // 入赘挂岳父：女婿挂岳父名下（单独一列，不占子嗣长幼），子女沿女婿线往下排，
+  // 不再当独立根/始祖；开关关时恢复原样。称谓仍随妻，挂靠与称谓分开。
+  const hang = ruzhuiHangParents(list, ruzhuiHangOn.value)
+  const parentOf = (m) => {
+    const h = hang.get(Number(m.id))
+    return h ? h.fatherInLawId : lineageParentId(m)
+  }
 
   list.forEach(m => {
+    if (hang.has(Number(m.id))) {
+      const fil = idMap[hang.get(Number(m.id)).fatherInLawId]
+      if (fil) fil.ruzhuiSons.push(idMap[m.id])
+      return
+    }
     const pid = lineageParentId(m) // 无生父时取生母（女性成员生女儿）
     if (pid && idMap[pid]) {
       const fa = idMap[pid]
@@ -1180,7 +1193,7 @@ const people = computed(() => {
 
   // 找根：father_id 不在成员表中的，视为始祖/断代根
   const roots = list
-    .filter(m => !(lineageParentId(m) && idMap[lineageParentId(m)]))
+    .filter(m => !(parentOf(m) && idMap[parentOf(m)]))
     .map(m => idMap[m.id])
   // 同世代里真根排在入赘者前面（入赘不算根，世代条不落在入赘者头上；老数据无入赘→排序不变）
   roots.sort((a, b) => a.generation - b.generation ||
@@ -1188,13 +1201,13 @@ const people = computed(() => {
 
   // 真主根（每个纪别只一个）：只给主根标「始祖 / 外纪始祖」，其余同纪开基根标「开基祖」；
   // 入赘者不算根（见 utils/mainRoot.js + utils/ruzhui.js）。
-  const mainRootIds = pickMainRootIds(list)
+  const mainRootIds = pickMainRootIds(list, ruzhuiHangOn.value)
 
   // 全谱 DFS 先根序：父先于子，长房先于幼房，男先女后
   const order = []
   const dfs = (node) => {
     order.push(node)
-    ;[...node.sons, ...node.daughters].forEach(dfs)
+    ;[...node.sons, ...node.daughters, ...node.ruzhuiSons].forEach(dfs)
   }
   roots.forEach(dfs)
 
@@ -1246,13 +1259,17 @@ const people = computed(() => {
       // 承嗣子（嗣父/養父）與承嗣孫（嗣祖）分開列；嗣祖不能算成嗣子
       const adoptSons = list.filter(m2 => (m2.adoptions || []).some(a => a.father_id === node.id && String(a.kind || '').trim() !== '嗣祖'))
       const adoptZuSons = list.filter(m2 => (m2.adoptions || []).some(a => String(a.kind || '').trim() === '嗣祖' && a.father_id === node.id))
+      const ruzhuiSonsText = node.ruzhuiSons.length
+        ? '女婿' + node.ruzhuiSons.length + ' ' + node.ruzhuiSons.map(m2 => fullName(m2) + '（入赘）').join('、')
+        : ''
       const adoptSonsText = [
         adoptSons.length
           ? '嗣子' + adoptSons.length + ' ' + adoptSons.map(m2 => fullName(m2) + (isJiantiao(m2) ? '（兼祧）' : '')).join('、')
           : '',
         adoptZuSons.length
           ? '嗣孫' + adoptZuSons.length + ' ' + adoptZuSons.map(m2 => fullName(m2)).join('、')
-          : ''
+          : '',
+        ruzhuiSonsText
       ].filter(Boolean).join(' ')
       // 子女（子先女后，按排行）：按生母分到各自配偶（正配/继配/侧室）名下，不再全塞给第一位。
       // 归属规则与垂珠体/世系图共用 utils/spouseGroups.js 的 motherSpouseOf：
@@ -1263,7 +1280,7 @@ const people = computed(() => {
       const kids = [...node.sons, ...node.daughters]
       const spouses = (node.spouses || []).map(s => ({ id: s.id, name: fullName(s), mark: spouseMaritalMark(s), children: [] }))
       // 入赘者没有配偶条目、但子女的生母是本谱女性 → 把推断出的妻补进配偶列，子女归到她名下
-      if (!spouses.length && kids.length && isRuzhui(node)) {
+      if (!spouses.length && kids.length && (isRuzhui(node) || hang.has(Number(node.id)))) {
         const w = ruzhuiWife(node, list)
         if (w) spouses.push({ id: -1, name: fullName(w), mark: '', children: [] })
       }
@@ -1306,7 +1323,7 @@ const people = computed(() => {
 
       out.push({
         id: node.id,
-        father_id: lineageParentId(node), // 挂树上辈（无生父时是生母），父系标注/开基小字按它取
+        father_id: parentOf(node), // 挂树上辈（女婿为岳父、无生父时是生母），父系标注/开基小字按它取
         gen: node.generation,
         record_type: node.record_type || '内纪',
         adoptText,
@@ -1314,11 +1331,11 @@ const people = computed(() => {
         kaijiNote: '',   // 本支开基祖小字（后处理填）
         sisters: sistersText,
         // 入赘/赘婿：资料格里注明「入赘某氏（妻某某）」，与关系格分工（关系格只写短标签）
-        ruzhui: isRuzhui(node) ? ruzhuiText(node, list) : '',
+        ruzhui: (isRuzhui(node) || hang.has(Number(node.id))) ? ruzhuiText({ ...node, _ruzhuiHang: hang.has(Number(node.id)) }, list) : '',
         rel: (() => {
           const myType = node.record_type === '外纪' ? '外纪' : '内纪'
           // 上辈在同一支（同 record_type）才标父子关系；跨边界或无父者为该支开基祖
-          if (lineageParentId(node) && idMap[lineageParentId(node)]) {
+          if (!hang.has(Number(node.id)) && lineageParentId(node) && idMap[lineageParentId(node)]) {
             const dad = idMap[lineageParentId(node)]
             const dadType = dad.record_type === '外纪' ? '外纪' : '内纪'
             if (dadType === myType) {
@@ -1329,7 +1346,8 @@ const people = computed(() => {
               return relHeadOf(nm, rankIdx, node.gender) || (nm + (node.gender === 2 ? '之女' : '之子'))
             }
           }
-          // 入赘者永不作「始祖」：无同支上辈时关系格写「入赘 / 入赘某氏」
+          // 入赘者永不作「始祖」：挂岳父名下或无同支上辈时关系格写「入赘 / 入赘某氏」
+          if (hang.has(Number(node.id))) return ruzhuiShortLabel({ ...node, _ruzhuiHang: true }, list)
           if (isRuzhui(node)) return ruzhuiShortLabel(node, list)
           // 真主根：外纪主根标「外纪始祖」，内纪主根标「始祖」；
           // 同纪其余断代根标「开基祖」（多根不再人人叫始祖）
@@ -1854,6 +1872,7 @@ async function load() {
     xiuci.value = fs.xiuci || '重修'                          // 修次（服务器设置，默认「重修」）
     diejiShowSisters.value = fs.dieji_show_sisters !== false  // 默认开
     inferMother.value = !!fs.mother_default                   // 无母归正配（服务器设置，默认关）
+    ruzhuiHangOn.value = fs.ruzhui_hang_father_in_law !== false // 入赘挂岳父（默认开）
   } catch (e) { /* ignore */ }
   // 谱头文化：谱序/凡例/祖训/族规 + 字辈派语
   try {

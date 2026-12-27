@@ -275,7 +275,7 @@ import { lostContactText, memberKnown, NO_HEIR_TRAD } from '../utils/memberFlags
 import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { lineageParentId } from '../utils/lineage'
-import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife } from '../utils/ruzhui'
+import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife, ruzhuiHangParents } from '../utils/ruzhui'
 import { compareSiblings } from '../utils/rank'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import { branchCtx } from '../utils/branchContext'
@@ -318,6 +318,7 @@ const members = computed(() =>
 const sourceMap = ref({})   // memberId → 資料來源腳注（'据：…；…'；無來源則無此鍵）
 const familyName = ref('')
 const surname = ref('')
+const ruzhuiHangOn = ref(true) // 入赘挂岳父开关（后台设置，默认开）
 const tanghao = ref('')
 const xiuci = ref('重修')   // 修次：封面「歲次…X」用（服务器设置）
 // 封面書名自適應：4 字用原設計 56px，更長按比例縮小，保證不溢出封面框
@@ -942,10 +943,22 @@ const people = computed(() => {
   // 建索引：挂父子、区分儿女
   const idMap = {}
   list.forEach(m => {
-    idMap[m.id] = { ...m, sons: [], daughters: [] }
+    idMap[m.id] = { ...m, sons: [], daughters: [], ruzhuiSons: [] }
   })
+  // 入赘挂岳父：女婿挂岳父名下（单独一列，不占子嗣长幼），子女沿女婿线往下排，
+  // 不再当独立根/支祖；妻/岳父不在本房支可见集时不挂。开关关恢复原样。
+  const hang = ruzhuiHangParents(list, ruzhuiHangOn.value)
+  const parentOf = (m) => {
+    const h = hang.get(Number(m.id))
+    return h ? h.fatherInLawId : lineageParentId(m)
+  }
 
   list.forEach(m => {
+    if (hang.has(Number(m.id))) {
+      const fil = idMap[hang.get(Number(m.id)).fatherInLawId]
+      if (fil) fil.ruzhuiSons.push(idMap[m.id])
+      return
+    }
     const pid = lineageParentId(m) // 无生父时取生母（女性成员生女儿）
     if (pid && idMap[pid]) {
       const fa = idMap[pid]
@@ -962,7 +975,7 @@ const people = computed(() => {
 
   // 找根：挂树上辈不在成员表中的，视为始祖/断代根
   const roots = list
-    .filter(m => !(lineageParentId(m) && idMap[lineageParentId(m)]))
+    .filter(m => !(parentOf(m) && idMap[parentOf(m)]))
     .map(m => idMap[m.id])
   roots.sort((a, b) => a.generation - b.generation || a.id - b.id)
 
@@ -970,7 +983,7 @@ const people = computed(() => {
   const order = []
   const dfs = (node) => {
     order.push(node)
-    ;[...node.sons, ...node.daughters].forEach(dfs)
+    ;[...node.sons, ...node.daughters, ...node.ruzhuiSons].forEach(dfs)
   }
   roots.forEach(dfs)
 
@@ -994,7 +1007,7 @@ const people = computed(() => {
       const children = [...node.sons, ...node.daughters].map(c => fullName(c))
       const spouses = (node.spouses || []).map(s => ({ name: fullName(s), mark: spouseMaritalMark(s), children: [] }))
       // 入赘者无配偶条目、子女的生母是本谱女性 → 把推断出的妻补进配偶列（子女随她显示）
-      if (!spouses.length && children.length && isRuzhui(node)) {
+      if (!spouses.length && children.length && (isRuzhui(node) || hang.has(Number(node.id)))) {
         const w = ruzhuiWife(node, list)
         if (w) spouses.push({ name: fullName(w), mark: '', children: [] })
       }
@@ -1007,6 +1020,7 @@ const people = computed(() => {
         gen: node.generation,
         // 條首小字「某公第幾子」：行第按同父同胞（同性别）排序位置取（长先幼后）
         rel: (() => {
+          if (hang.has(Number(node.id))) return ruzhuiShortLabel({ ...node, _ruzhuiHang: true }, list)
           const pid = lineageParentId(node)
           const dad = pid ? idMap[pid] : null
           if (!dad) {
@@ -1019,7 +1033,8 @@ const people = computed(() => {
           const rankIdx = sib.findIndex((x) => x.id === node.id) + 1
           return relHeadOf(nm, rankIdx, node.gender) || (nm + (node.gender === 2 ? '之女' : '之子'))
         })(),
-        ruzhui: isRuzhui(node) ? ruzhuiText(node, list) : '',
+        ruzhui: (isRuzhui(node) || hang.has(Number(node.id))) ? ruzhuiText({ ...node, _ruzhuiHang: hang.has(Number(node.id)) }, list) : '',
+        ruzhuiSonsText: node.ruzhuiSons.length ? '女婿' + node.ruzhuiSons.length + ' ' + node.ruzhuiSons.map(m2 => fullName(m2) + '（入赘）').join('、') : '',
         name: fullName(node),
         elder: idx === 0,
         spouses,
@@ -1053,6 +1068,7 @@ function detailText(p) {
   }
   const parts = []
   if (p.ruzhui) parts.push(p.ruzhui)
+  if (p.ruzhuiSonsText) parts.push(p.ruzhuiSonsText)
   if (p.spouses) {
     for (const s of p.spouses) {
       let t = `配偶${s.name}${s.mark ? '（' + s.mark + '）' : ''}`
@@ -1368,6 +1384,7 @@ async function load() {
     junwang.value = fs.junwang || ''
     zuji.value = fs.zuji || ''
     xiuci.value = fs.xiuci || '重修'   // 修次（服务器设置，默认「重修」）
+    ruzhuiHangOn.value = fs.ruzhui_hang_father_in_law !== false // 入赘挂岳父（默认开）
   } catch (e) { /* ignore */ }
   // 谱头文化：谱序/凡例/祖训/族规 + 字辈派语
   try {

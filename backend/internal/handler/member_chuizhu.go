@@ -60,6 +60,8 @@ type ChuiZhuMember struct {
 	AdoptSonList      []ChuiZhuSon    `json:"adopt_son_list"`          // 承嗣子列表（名 + id + 关系 id/稳定键）
 	AdoptSunChildren  string          `json:"adopt_sun_children"`      // 承嗣孙计数：嗣孙N（嗣祖关系，不重挂树）
 	AdoptSunList      []ChuiZhuSon    `json:"adopt_sun_list"`          // 承嗣孙列表（名 + id + 关系 id/稳定键）
+	RuzhuiChildren    string          `json:"ruzhui_children"`         // 入赘女婿计数：女婿N（挂岳父名下，不算生子）
+	RuzhuiSonList     []ChuiZhuSon    `json:"ruzhui_son_list"`         // 入赘女婿列表（名 + id）
 	AdoptRelID        int64           `json:"adopt_rel_id,omitempty"`  // 本人这段出继/入继/嗣孙对应的 member_adoptions.id
 	AdoptRelKey       string          `json:"adopt_rel_key,omitempty"` // 本人这段过继关系的稳定键
 	UID               string          `json:"uid"`                     // 渲染用唯一键（出繼副本與本人同 id）
@@ -131,8 +133,11 @@ type chuiZhuNode struct {
 	jianTiao                                            bool         // 兼祧：本人有多位嗣父
 	jianTiaoSons                                        []ChuiZhuSon // 兼祧承嗣子（显示用：挂到每位嗣父名下）
 	adoptSunSons                                        []ChuiZhuSon // 嗣孙：挂到承嗣祖辈名下显示（不重挂树、不改世代）
-	ruzhui                                              bool         // 入赘/赘婿（clan_type=入赘）：不作始祖/房祖
-	wifeID                                              int64        // 入赘者的妻（据子女 mother_id 推断；0=未知）
+	ruzhui                                              bool         // 入赘/赘婿（标记或疑似挂岳父）：不作始祖/房祖
+	wifeID                                              int64        // 入赘者的妻（据子女 mother_id / 配偶互链推断；0=未知）
+	ruzhuiIn                                            bool         // 已挂到岳父名下（显示层挂载，子女顺线往下排）
+	fatherInLawID                                       int64        // 挂靠的岳父 id（ruzhuiIn 时有效）
+	fosterFatherID                                      int64        // 老字段养父（判「非过继」用）
 }
 
 // parentID 挂树用的上辈：有生父取生父，无生父时取生母（女性成员「生女儿」、女儿系）
@@ -157,6 +162,7 @@ type chuiZhuSpouse struct {
 	bio                               string
 	maritalStatus                     string
 	sortOrder                         int
+	linkedMemberID                    int64 // 配偶记录关联的本谱成员（无子女入赘推断妻用）
 }
 
 // ListChuiZhu 组装苏氏垂珠体（横版，五世一提，世代自上而下，人从右往左）
@@ -174,6 +180,8 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 	}
 	// 家族设置：过继显示（默认开=生父与养父/嗣父下都显示；关=只显示在生父下，生父未记仍挂养父/嗣父）
 	dualHang := AdoptionDualHang(h.DB)
+	// 家族设置：入赘挂岳父（默认开=女婿挂岳父名下、子女顺线；关=独立根原样）
+	ruzhuiHangOn := RuzhuiHangFatherInLaw(h.DB)
 	// 家族设置：日期显示口径三态（auto 按各人记录 / solar 全公历 / lunar 全农历，只影响显示）
 	dateDisplayMode := DateDisplayMode(h.DB)
 	// 本族姓：行传/垂珠体传统上只写「名」（姓是共用的）。外姓成员若也只写名，
@@ -189,7 +197,7 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		COALESCE(death_lunar,''), COALESCE(death_ganzhi,''), COALESCE(death_era,''),
 		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(birth_calendar,'lunar'), COALESCE(death_calendar,'lunar'),
 		COALESCE(no_heir,0), COALESCE(lost_contact,0), COALESCE(lifespan,0), COALESCE(biography,''),
-		COALESCE(lineage_side,''), COALESCE(lineage_adoption_id,0)
+		COALESCE(lineage_side,''), COALESCE(lineage_adoption_id,0), COALESCE(foster_father_id,0)
 		FROM members`
 	if bcond != "" {
 		mq += " WHERE " + bcond
@@ -209,7 +217,7 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		if err := rows.Scan(&n.id, &n.generation, &n.surname, &n.givenName, &n.name, &n.zi, &n.hao, &n.rank, &n.gender, &n.fatherID, &n.motherID, &n.recordType, &n.clanType, &n.birth, &n.death, &n.burial,
 			&n.birthLunar, &n.birthGanzhi, &n.birthEra, &n.deathLunar, &n.deathGanzhi, &n.deathEra,
 			&n.birthHour, &n.deathHour, &n.birthCal, &n.deathCal,
-			&n.noHeir, &n.lostContact, &n.lifespan, &n.bioRaw, &n.lineageSide, &n.lineageAdoptionID); err != nil {
+			&n.noHeir, &n.lostContact, &n.lifespan, &n.bioRaw, &n.lineageSide, &n.lineageAdoptionID, &n.fosterFatherID); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -231,7 +239,7 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		COALESCE(birth_lunar,''), COALESCE(birth_ganzhi,''), COALESCE(birth_era,''),
 		COALESCE(death_lunar,''), COALESCE(death_ganzhi,''), COALESCE(death_era,''), COALESCE(burial_place,''),
 		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(birth_calendar,'lunar'), COALESCE(death_calendar,'lunar'),
-		COALESCE(marital_status,''), COALESCE(sort_order,0)
+		COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(linked_member_id,0)
 		FROM spouses`
 	if bcond != "" {
 		spq += " WHERE member_id IN (SELECT id FROM members WHERE " + bcond + ")"
@@ -248,7 +256,7 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		s := chuiZhuSpouse{}
 		if err := spRows.Scan(&s.id, &mid, &s.surname, &s.givenName, &s.name, &s.typ, &s.birth, &s.death,
 			&s.birthLunar, &s.birthGanzhi, &s.birthEra, &s.deathLunar, &s.deathGanzhi, &s.deathEra, &s.burial,
-			&s.birthHour, &s.deathHour, &s.birthCal, &s.deathCal, &s.maritalStatus, &s.sortOrder); err != nil {
+			&s.birthHour, &s.deathHour, &s.birthCal, &s.deathCal, &s.maritalStatus, &s.sortOrder, &s.linkedMemberID); err != nil {
 			continue
 		}
 		if n, ok := byID[mid]; ok {
@@ -316,6 +324,11 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			}
 		}
 		brows.Close()
+	}
+	// 入赘挂岳父映射（过继改挂 fatherID 之前算，取原始父母关系；开关关时为空）
+	var ruzhuiHang map[int64]ruzhuiHangInfo
+	if ruzhuiHangOn {
+		ruzhuiHang = chuiZhuRuzhuiHang(byID, adoptMap)
 	}
 	// 反过来：某人作为嗣父/养父，名下有哪些嗣子/养子（写在「他本人」那一格里）。
 	// 兼祧（同一人有 ≥2 位嗣父）：每位嗣父名下都注「嗣子某某（兼祧）」。
@@ -567,6 +580,52 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			bioParent.children = append(bioParent.children, &cp)
 		}
 	}
+	// 入赘挂岳父：女婿从独立根摘下挂到岳父名下（子女跟着本人顺线往下排，
+	// 不改子女的生父数据）；岳父格里列「女婿N」，女婿关系格标「入赘某氏」。
+	// 开关关时 ruzhuiHang 为空，恢复独立根原样。
+	for id, info := range ruzhuiHang {
+		n := byID[id]
+		fil := byID[info.FatherInLawID]
+		wife := byID[info.WifeID]
+		if n == nil || fil == nil || !includeNode(n) || !includeNode(fil) {
+			continue
+		}
+		// 从原挂载处摘下（生母名下等）
+		for _, p := range nodes {
+			kept := p.children[:0]
+			for _, c := range p.children {
+				if c.id != id {
+					kept = append(kept, c)
+				}
+			}
+			p.children = kept
+		}
+		fil.children = append(fil.children, n)
+		n.fatherID = info.FatherInLawID
+		n.ruzhui = true
+		n.ruzhuiIn = true
+		n.fatherInLawID = info.FatherInLawID
+		if n.wifeID == 0 {
+			n.wifeID = info.WifeID
+		}
+		// 世代对齐：女婿世代不高于岳父时按妻的世代排（妻不在谱内世代则岳父+1），
+		// 否则五世一提的页内行次算不出、整支掉出页面。只改显示世代，不改库。
+		if n.generation <= fil.generation {
+			if wife != nil && wife.generation > fil.generation {
+				n.generation = wife.generation
+			} else {
+				n.generation = fil.generation + 1
+			}
+		}
+		// 正文标注入赘某氏（妻某某）：疑似入赘此前没写，补上；已写的不重复
+		if rt := ruzhuiDetailText(n, byID[n.wifeID]); rt != "" && !strings.Contains(n.adopt, "入赘") {
+			if n.adopt == "" {
+				n.adopt = rt
+			} else {
+				n.adopt = n.adopt + "，" + rt
+			}
+		}
+	}
 	for _, n := range nodes {
 		sortChildren(n.children)
 	}
@@ -581,6 +640,11 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		if !ok || p == nil {
 			continue
 		}
+		if n.ruzhuiIn {
+			// 挂岳父名下的女婿：关系格标「入赘某氏」，不按岳父之子排长幼
+			n.rel = ruzhuiRelLabel(byID[n.wifeID])
+			continue
+		}
 		if n.adoptedAsZu {
 			// 生父谱外、挂到承嗣祖辈名下的嗣孙：关系格直接写「X嗣孙」，不按「X子」排
 			n.rel = chuiZhuName(p) + "嗣孙"
@@ -588,6 +652,9 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		}
 		sibs := []*chuiZhuNode{}
 		for _, c := range p.children {
+			if c.ruzhuiIn {
+				continue // 女婿不占岳父子嗣长幼
+			}
 			if (c.gender == 2) == (n.gender == 2) {
 				sibs = append(sibs, c)
 			}
@@ -636,7 +703,7 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		if n.recordType == "外纪" || n.generation <= 0 {
 			ancestors = append(ancestors, n)
 		} else {
-			if int(n.generation) == baseGen {
+			if int(n.generation) == baseGen && !n.ruzhuiIn {
 				innerRoots = append(innerRoots, n)
 			}
 			if int(n.generation) > innerMaxGen {
@@ -783,13 +850,17 @@ func buildChuiZhuPage(head *chuiZhuNode, startGen, idx int, step int, dateDispla
 func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 	bioSons := []ChuiZhuSon{}
 	adoptSons := []ChuiZhuSon{}
+	ruzhuiSons := []ChuiZhuSon{}
 	seenAdopt := map[int64]bool{}
 	for _, c := range n.children {
 		if c.gender == 2 { // 2=女，不计入子
 			continue
 		}
 		item := ChuiZhuSon{ID: c.id, Name: chuiZhuName(c), RelID: c.adoptRelID, RelKey: c.adoptRelKey}
-		if c.adoptedIn {
+		if c.ruzhuiIn {
+			// 入赘女婿挂岳父名下：列「女婿N」，不算生子
+			ruzhuiSons = append(ruzhuiSons, item)
+		} else if c.adoptedIn {
 			if c.adoptedAsZu {
 				// 嗣孙：由 n.adoptSunSons 统一列入「嗣孙N」列，不能算成嗣子
 				continue
@@ -862,6 +933,8 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 		AdoptSonList:     adoptSons,
 		AdoptSunChildren: adoptSunChildrenLabel,
 		AdoptSunList:     adoptSunList,
+		RuzhuiChildren:   formatRuzhuiChildren(len(ruzhuiSons)),
+		RuzhuiSonList:    ruzhuiSons,
 		Sons:             sons,
 		Bio:              n.bio,
 		Biography:        n.bio,
@@ -1368,6 +1441,14 @@ func formatAdoptSunChildren(n int) string {
 		return ""
 	}
 	return "嗣孙" + strconv.Itoa(n)
+}
+
+// formatRuzhuiChildren 入赘女婿计数：女婿N（挂岳父名下）
+func formatRuzhuiChildren(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return "女婿" + strconv.Itoa(n)
 }
 
 func formatChildren(sons int) string {
