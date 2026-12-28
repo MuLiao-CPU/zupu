@@ -49,6 +49,16 @@
       <el-col :xs="12" :sm="8" :md="6"><el-card shadow="hover"><div class="stat-num">{{ stats.generations ? stats.generations.length : 0 }}</div><div class="stat-label">传世代数</div></el-card></el-col>
       <el-col :xs="12" :sm="8" :md="6"><el-card shadow="hover"><div class="stat-num">{{ uniqueSurnames }}</div><div class="stat-label">字辈数</div></el-card></el-col>
       <el-col :xs="12" :sm="8" :md="6"><el-card shadow="hover"><div class="stat-num">{{ uniqueBranches }}</div><div class="stat-label">支系数</div></el-card></el-col>
+      <el-col :xs="24" :sm="16" :md="12"><el-card shadow="hover">
+        <div class="stat-num oldest-gen">{{ stats.oldest_living_generation ? `第${stats.oldest_living_generation}世` : '—' }}<span v-if="stats.oldest_living_words && stats.oldest_living_words.length" class="oldest-word"> · {{ stats.oldest_living_words.join('、') }}字辈</span></div>
+        <div class="stat-label">在世最高辈分</div>
+        <div class="oldest-names">
+          <template v-if="stats.oldest_living_members && stats.oldest_living_members.length">
+            <span v-for="(m, i) in stats.oldest_living_members" :key="m.id"><span v-if="i">、</span><a class="oldest-name" @click="router.push('/member/' + m.id)">{{ m.name }}</a></span>
+          </template>
+          <span v-else>—</span>
+        </div>
+      </el-card></el-col>
     </el-row>
 
     <!-- 图表区 -->
@@ -406,4 +416,7 @@ onMounted(async () => {
 .stat-num.deceased { color: #8c5a3c; }
 .stat-label { text-align: center; color: #7a6a52; font-size: 13px; margin-top: 4px; }
 .card-sub { color: #9a8b78; font-size: 12px; margin-left: 6px; }
+.oldest-word { font-size: 18px; color: #8c5a3c; }
+.oldest-names { text-align: center; margin-top: 6px; font-size: 14px; color: #3a3226; line-height: 1.7; }
+.oldest-name { color: #8c5a3c; cursor: pointer; text-decoration: underline; text-decoration-style: dotted; }
 </style>

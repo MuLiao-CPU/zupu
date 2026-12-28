@@ -585,7 +585,7 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 
 	var total, alive, male, female, spouseCount, spouseAlive, spouseDead int
 	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+w, bargs...).Scan(&total)
-	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+and("(COALESCE(death_gregorian,'') = '' AND COALESCE(death_era,'') = '')"), bargs...).Scan(&alive)
+	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+and(aliveCondSQL), bargs...).Scan(&alive)
 	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+and("gender = 1"), bargs...).Scan(&male)
 	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+and("gender = 2"), bargs...).Scan(&female)
 
@@ -596,11 +596,11 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 	if bcond != "" {
 		sub := "member_id IN (SELECT id FROM members WHERE " + bcond + ")"
 		spW = " WHERE " + sub
-		spAliveW = " WHERE " + sub + " AND (COALESCE(death_gregorian,'') = '' AND COALESCE(death_era,'') = '') AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')"
-		spDeadW = " WHERE " + sub + " AND (COALESCE(death_gregorian,'') <> '' OR COALESCE(death_era,'') <> '')"
+		spAliveW = " WHERE " + sub + " AND " + aliveCondSQL + " AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')"
+		spDeadW = " WHERE " + sub + " AND " + deceasedCondSQL
 	} else {
-		spAliveW = " WHERE COALESCE(death_gregorian,'') = '' AND COALESCE(death_era,'') = '' AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')"
-		spDeadW = " WHERE COALESCE(death_gregorian,'') <> '' OR COALESCE(death_era,'') <> ''"
+		spAliveW = " WHERE " + aliveCondSQL + " AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')"
+		spDeadW = " WHERE " + deceasedCondSQL
 	}
 	h.DB.QueryRow(`SELECT COUNT(*) FROM spouses`+spW, bargs...).Scan(&spouseCount)
 	h.DB.QueryRow(`SELECT COUNT(*) FROM spouses`+spAliveW, bargs...).Scan(&spouseAlive)
@@ -636,7 +636,7 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 		occMap := map[string]int{}
 		mq := `SELECT COALESCE(occupation,'') o FROM members`
 		if livingOnly {
-			mq += and("(death_gregorian = '' OR death_gregorian IS NULL)")
+			mq += and(aliveCondSQL)
 		} else {
 			mq += w
 		}
@@ -653,7 +653,7 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 		conds := []string{}
 		if livingOnly {
 			// 在世统计里的「配偶」：已离婚 / 已改嫁的不再算本房在世配偶（与 spouse_alive 同口径）
-			conds = append(conds, "(death_gregorian = '' OR death_gregorian IS NULL) AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')")
+			conds = append(conds, aliveCondSQL+" AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')")
 		}
 		if bcond != "" {
 			conds = append(conds, "member_id IN (SELECT id FROM members"+w+")")
@@ -740,7 +740,7 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 			}
 		}
 	}
-	if rows, err := h.DB.Query(`SELECT COALESCE(birth_gregorian,'') b FROM members`+and("(death_gregorian = '' OR death_gregorian IS NULL)"), bargs...); err == nil {
+	if rows, err := h.DB.Query(`SELECT COALESCE(birth_gregorian,'') b FROM members`+and(aliveCondSQL), bargs...); err == nil {
 		for rows.Next() {
 			var b string
 			if rows.Scan(&b) == nil {
@@ -750,7 +750,7 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 		rows.Close()
 	}
 	{
-		sq := `SELECT COALESCE(birth_gregorian,'') b FROM spouses WHERE (death_gregorian = '' OR death_gregorian IS NULL) AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')`
+		sq := `SELECT COALESCE(birth_gregorian,'') b FROM spouses WHERE ` + aliveCondSQL + ` AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')`
 		if bcond != "" {
 			sq += " AND member_id IN (SELECT id FROM members" + w + ")"
 		}
@@ -787,29 +787,69 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 		h.DB.QueryRow(`SELECT COUNT(*) FROM branches`).Scan(&uniqueBranches)
 	}
 
+	// 在世最高辈分：房支范围内在世成员世代数最小者（辈分最高），附该辈全部在世人名与字辈
+	oldestGen := 0
+	oldestWords := []string{}
+	type oldestMember struct {
+		ID             int64  `json:"id"`
+		Name           string `json:"name"`
+		GenerationWord string `json:"generation_word"`
+	}
+	oldestMembers := []oldestMember{}
+	{
+		var minGen sql.NullInt64
+		h.DB.QueryRow(`SELECT MIN(generation) FROM members`+and(aliveCondSQL+" AND generation >= 1"), bargs...).Scan(&minGen)
+		if minGen.Valid {
+			oldestGen = int(minGen.Int64)
+			q := `SELECT id, COALESCE(NULLIF(name,''), COALESCE(surname,'')||COALESCE(given_name,'')), COALESCE(generation_word,'') FROM members WHERE ` + aliveCondSQL + ` AND generation = ?`
+			if bcond != "" {
+				q += " AND " + bcond
+			}
+			q += ` ORDER BY id`
+			args := append([]interface{}{oldestGen}, bargs...)
+			if rows, err := h.DB.Query(q, args...); err == nil {
+				wordSeen := map[string]bool{}
+				for rows.Next() {
+					var om oldestMember
+					if rows.Scan(&om.ID, &om.Name, &om.GenerationWord) == nil {
+						oldestMembers = append(oldestMembers, om)
+						if om.GenerationWord != "" && !wordSeen[om.GenerationWord] {
+							wordSeen[om.GenerationWord] = true
+							oldestWords = append(oldestWords, om.GenerationWord)
+						}
+					}
+				}
+				rows.Close()
+			}
+		}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"total":                  total + spouseCount,
-		"alive":                  alive + spouseAlive,
-		"deceased":               (total - alive) + spouseDead,
-		"male":                   male,
-		"female":                 female,
-		"spouses":                spouseCount,
-		"spouse_alive":           spouseAlive,
-		"spouse_deceased":        spouseDead,
-		"generations":            genStats,
-		"avg_lifespan":           avgLifespan,
-		"unique_surnames":        uniqueSurnames,
-		"unique_branches":        uniqueBranches,
-		"occupations":            occOut,
-		"occupation_total":       occTotal,
-		"occupation_unknown":     occUnknown,
-		"occupations_all":        occAllOut,
-		"occupation_total_all":   occAllTotal,
-		"occupation_unknown_all": occAllUnknown,
-		"age_groups":             ageGroups,
-		"age_known":              ageKnown,
-		"age_unknown":            ageUnknown,
-		"avg_age":                avgAge,
+		"oldest_living_generation": oldestGen,
+		"oldest_living_words":      oldestWords,
+		"oldest_living_members":    oldestMembers,
+		"total":                    total + spouseCount,
+		"alive":                    alive + spouseAlive,
+		"deceased":                 (total - alive) + spouseDead,
+		"male":                     male,
+		"female":                   female,
+		"spouses":                  spouseCount,
+		"spouse_alive":             spouseAlive,
+		"spouse_deceased":          spouseDead,
+		"generations":              genStats,
+		"avg_lifespan":             avgLifespan,
+		"unique_surnames":          uniqueSurnames,
+		"unique_branches":          uniqueBranches,
+		"occupations":              occOut,
+		"occupation_total":         occTotal,
+		"occupation_unknown":       occUnknown,
+		"occupations_all":          occAllOut,
+		"occupation_total_all":     occAllTotal,
+		"occupation_unknown_all":   occAllUnknown,
+		"age_groups":               ageGroups,
+		"age_known":                ageKnown,
+		"age_unknown":              ageUnknown,
+		"avg_age":                  avgAge,
 	})
 }
 

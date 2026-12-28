@@ -13,12 +13,18 @@
       <el-select v-model="wordFilter" clearable placeholder="只看字辈" class="word-filter">
         <el-option v-for="w in wordOptions" :key="w" :value="w" :label="`${w}字辈`" />
       </el-select>
+      <el-button :type="onlyDeceased ? 'primary' : ''" @click="onlyDeceased = !onlyDeceased">只看已故</el-button>
       <el-button type="primary" @click="load">查询</el-button>
       <el-button v-if="canRollback()" @click="openExport">导出</el-button>
       <el-button v-if="canRollback()" @click="importVisible = true">导入</el-button>
       <el-button v-if="canEdit()" @click="openAdd">新增成员</el-button>
       <el-button v-if="canViewDNA()" @click="openExternalDNAMatch">DNA 认亲比对</el-button>
       <el-button @click="load" :icon="'Refresh'">刷新</el-button>
+    </div>
+    <div v-if="canEdit()" class="toolbar batch-deceased">
+      <el-input-number v-model="beforeGen" :min="2" :max="99" size="small" style="width:110px" />
+      <span>世之前全部已故（不含该世）</span>
+      <el-button size="small" type="warning" plain :loading="batchBusy" @click="markBeforeGeneration">执行</el-button>
     </div>
 
     <div class="table-responsive">
@@ -106,6 +112,7 @@
           <el-radio-group v-model="exportForm.scope" class="export-scope">
             <el-radio value="branch">当前房支：{{ currentBranchLabel }}</el-radio>
             <el-radio value="filter">当前筛选（房支 + 关键词「{{ kw || '无' }}」{{ genFilter ? ` + 第${genFilter}世` : '' }}{{ wordFilter ? ` + ${wordFilter}字辈` : '' }}{{ (genFilter || wordFilter) ? '，导出不含世/辈筛选' : '' }}）</el-radio>
+            <el-radio value="filter">当前筛选（房支 + 关键词「{{ kw || '无' }}」{{ onlyDeceased ? '，导出不含「只看已故」筛选' : '' }}）</el-radio>
             <el-radio value="all">全部成员（不受房支限制）</el-radio>
           </el-radio-group>
         </el-form-item>
@@ -183,6 +190,8 @@ const wordOptions = computed(() => {
   }
   return [...minGen.keys()].sort((a, b) => minGen.get(a) - minGen.get(b) || a.localeCompare(b, 'zh'))
 })
+// 「只看已故」快捷筛选：一键只看已故，再按取消；与关键词叠加
+const onlyDeceased = ref(false)
 // 关键词过滤（姓名/字/号/字辈/籍贯/现居地/曾用名）；「当前筛选」导出用的就是这份结果
 // （导出接口只认关键词，世/辈筛选不进导出，见 exportCount 说明）
 const shownMembers = computed(() => {
@@ -271,8 +280,9 @@ const memberColumns = computed(() => {
     { key: 'current_place', title: '现居地', width: 130, cellRenderer: ({ rowData }) => cellSpan(rowData.current_place) },
   ]
   if (canEdit()) {
-    cols.push({ key: 'ops', title: '操作', width: 176, fixed: 'right', align: 'center', cellRenderer: ({ rowData }) => h('div', { class: 'c-ops' }, [
+    cols.push({ key: 'ops', title: '操作', width: 232, fixed: 'right', align: 'center', cellRenderer: ({ rowData }) => h('div', { class: 'c-ops' }, [
       h(resolveComponent('el-button'), { size: 'small', onClick: () => goMember(rowData.id) }, () => '详情'),
+      h(resolveComponent('el-button'), { size: 'small', type: 'warning', plain: true, disabled: isDeceased(rowData), onClick: () => markDeceased(rowData) }, () => isDeceased(rowData) ? '已故' : '设已故'),
       h(resolveComponent('el-button'), { size: 'small', type: 'primary', onClick: () => openEdit(rowData) }, () => '编辑'),
       h(resolveComponent('el-button'), { size: 'small', type: 'danger', onClick: () => del(rowData) }, () => '删除'),
     ]) })
@@ -700,6 +710,37 @@ async function del(row) {
   load()
 }
 
+// 直接设为已故（卒年不详）：已有卒年/标记的不动
+async function markDeceased(row) {
+  try {
+    await ElMessageBox.confirm(`确定把「${row.name}」设为已故（卒年不详）？已有具体卒年的不会被覆盖。`, '设为已故', { type: 'warning' })
+  } catch { return }
+  try {
+    const { data } = await api.post(`/members/${row.id}/mark-deceased`)
+    ElMessage.success(data.updated ? '已设为已故' : '已是已故，未改动')
+    load()
+  } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+}
+// 批量：N 世之前（世代数 < N，不含 N 世）全部已故，先 dry-run 计数确认
+const beforeGen = ref(18)
+const batchBusy = ref(false)
+async function markBeforeGeneration() {
+  const n = Number(beforeGen.value)
+  if (!Number.isInteger(n) || n < 2) { ElMessage.warning('请输入 ≥2 的世代数'); return }
+  batchBusy.value = true
+  try {
+    const { data: dry } = await api.post('/members/mark-deceased-before-generation', { generation: n, dry_run: true })
+    await ElMessageBox.confirm(
+      `将把第 ${n} 世之前（世代数 < ${n}，不含第 ${n} 世）全部设为已故（卒年不详）：成员 ${dry.members_updated} 人、配偶 ${dry.spouses_updated} 人将被设置；已故跳过成员 ${dry.members_skipped} 人、配偶 ${dry.spouses_skipped} 人（已有卒年不覆盖）。确定执行？`,
+      '批量设为已故', { type: 'warning', confirmButtonText: '确定执行' })
+    const { data } = await api.post('/members/mark-deceased-before-generation', { generation: n, dry_run: false })
+    ElMessage.success(`已设置：成员 ${data.members_updated} 人、配偶 ${data.spouses_updated} 人；跳过 ${data.skipped} 人`)
+    load()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message))
+  } finally { batchBusy.value = false }
+}
+
 // DNA 认亲比对（手动输入外部编码，全库匹配）
 const extDnaVisible = ref(false)
 const extDnaLoading = ref(false)
@@ -817,7 +858,8 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.toolbar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.toolbar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; align-items: center; }
+.batch-deceased { color: #7a6a52; font-size: 13px; }
 .parent-link { color: #3a3226; cursor: pointer; text-decoration: underline; text-decoration-style: dotted; font-size: 12px; }
 .parent-link:hover { color: #8c5a3c; }
 .table-responsive { overflow-x: auto; -webkit-overflow-scrolling: touch; }
