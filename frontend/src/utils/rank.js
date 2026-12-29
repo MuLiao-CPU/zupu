@@ -90,6 +90,13 @@ export function birthKey(m) {
  * 返回 <0 表示 a 更长（应排在前面）。
  */
 export function compareSiblings(a, b) {
+  // 手动长幼序（详情页拖动保存，生父名下）：同父时优先，有手动序者在前
+  if (a && b && a.father_id && a.father_id === b.father_id) {
+    const oa = a.child_sort_order, ob = b.child_sort_order
+    if (oa != null && ob != null && oa !== ob) return oa - ob
+    if (oa != null && ob == null) return -1
+    if (oa == null && ob != null) return 1
+  }
   const ra = rankNum(a && a.rank)
   const rb = rankNum(b && b.rank)
   if (ra != null && rb != null && ra !== rb) return ra - rb

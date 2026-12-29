@@ -181,6 +181,7 @@ func (h *MemberHandler) List(c *gin.Context) {
 			members[i].fillAdoptFather()
 		}
 	}
+	attachChildSortOrders(h.DB, members)
 
 	// 父母字段规范化（只改响应，不改库）：father_id 指向女性的历史数据按生母返回
 	applyParentRefFixList(h.DB, members)
