@@ -12,6 +12,8 @@ import (
 
 func TestMarkDeceasedAndOldestLiving(t *testing.T) {
 	h, database := newGenerationTestEnv(t)
+	database.Exec(`ALTER TABLE member_adoptions ADD COLUMN mother_spouse_id INTEGER DEFAULT 0`)
+	database.Exec(`ALTER TABLE spouses ADD COLUMN linked_member_id INTEGER DEFAULT 0`)
 	// 虚构数据：18世敬字辈在世两人（最高辈），17世一人只有 death_lunar（应判已故），
 	// 19世一人具体卒年，20世子辈（生父18世、生母配偶记录、嗣父19世+嗣母配偶记录）
 	mustExec(t, database, `INSERT INTO members (id, generation, generation_word, surname, given_name, name, gender, father_id, mother_spouse_id, record_type, clan_type, death_lunar, death_gregorian) VALUES
@@ -107,6 +109,8 @@ func TestMarkDeceasedAndOldestLiving(t *testing.T) {
 // 撤销已故：标记型可撤销恢复在世（一人两记录同步），具体卒年/失考标记不直接清
 func TestUnmarkDeceased(t *testing.T) {
 	h, database := newGenerationTestEnv(t)
+	database.Exec(`ALTER TABLE member_adoptions ADD COLUMN mother_spouse_id INTEGER DEFAULT 0`)
+	database.Exec(`ALTER TABLE spouses ADD COLUMN linked_member_id INTEGER DEFAULT 0`)
 	mustExec(t, database, `INSERT INTO members (id, generation, surname, given_name, name, gender, record_type, clan_type, death_era, death_gregorian) VALUES
 		(1, 20, '某', '甲', '某甲', 1, '内纪', '本生', '已故', ''),
 		(2, 20, '某', '乙', '某乙', 2, '内纪', '本生', '', '2020'),

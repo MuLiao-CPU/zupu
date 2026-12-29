@@ -19,6 +19,26 @@ func deathFieldsEmpty(greg, lunar, ganzhi, era string) bool {
 		strings.TrimSpace(ganzhi) == "" && strings.TrimSpace(era) == ""
 }
 
+// tableHasColumn 前批字段（linked_member_id/mother_spouse_id）未合入时不依赖：
+// 本批可独立合并，字段存在时才做一人两记录同步/嗣母上溯。
+func tableHasColumn(db *sql.DB, table, column string) bool {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk) == nil && name == column {
+			return true
+		}
+	}
+	return false
+}
+
 type deceasedTarget struct {
 	kind string // member | spouse
 	id   int64
@@ -47,6 +67,9 @@ func expandLinkedCounterparts(db *sql.DB, targets []deceasedTarget) []deceasedTa
 	}
 	for _, t := range targets {
 		add(t)
+	}
+	if !tableHasColumn(db, "spouses", "linked_member_id") {
+		return out
 	}
 	for _, t := range targets {
 		if t.kind == "member" {
@@ -193,7 +216,7 @@ func collectDeceasedAncestors(db *sql.DB, rootID int64) []deceasedTarget {
 			targets = append(targets, deceasedTarget{"spouse", id})
 			// 配偶记录是族内成员时，其先辈一并向上
 			var linked int64
-			if db.QueryRow(`SELECT COALESCE(linked_member_id,0) FROM spouses WHERE id = ?`, id).Scan(&linked) == nil {
+			if tableHasColumn(db, "spouses", "linked_member_id") && db.QueryRow(`SELECT COALESCE(linked_member_id,0) FROM spouses WHERE id = ?`, id).Scan(&linked) == nil {
 				addMember(linked)
 			}
 		}
@@ -209,7 +232,11 @@ func collectDeceasedAncestors(db *sql.DB, rootID int64) []deceasedTarget {
 		addMember(fatherID)
 		addMember(motherID)
 		addSpouse(motherSpouseID)
-		rows, err := db.Query(`SELECT COALESCE(father_id,0), COALESCE(mother_id,0), COALESCE(mother_spouse_id,0) FROM member_adoptions WHERE member_id = ?`, mid)
+		adoptMother := "0"
+		if tableHasColumn(db, "member_adoptions", "mother_spouse_id") {
+			adoptMother = "COALESCE(mother_spouse_id,0)"
+		}
+		rows, err := db.Query(`SELECT COALESCE(father_id,0), COALESCE(mother_id,0), `+adoptMother+` FROM member_adoptions WHERE member_id = ?`, mid)
 		if err == nil {
 			for rows.Next() {
 				var af, am, ams int64
