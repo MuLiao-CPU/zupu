@@ -349,7 +349,8 @@ import { compareSiblings } from '../utils/rank'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import InnerTitlePage from '../components/book/InnerTitlePage.vue'
 import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
-const showBirthDeath = ref(true)
+import { showBirthDeathState } from '../utils/birthDeathSetting'
+const showBirthDeath = showBirthDeathState // 共享状态，各视图即时同步
 import { branchCtx } from '../utils/branchContext'
 import ColophonPage from '../components/book/ColophonPage.vue'
 import FiveFuChart from '../components/book/FiveFuChart.vue'

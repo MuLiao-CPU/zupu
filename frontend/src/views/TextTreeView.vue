@@ -3,8 +3,7 @@
     <div class="toolbar">
       <span class="title">纯文字世系图</span>
       <el-checkbox v-model="showGenLabel" label="世代/字辈" size="small" />
-      <el-checkbox v-model="showDeadMark" label="已逝标记" size="small" />
-      <el-button size="small" @click="zoomIn">放大</el-button>
+            <el-button size="small" @click="zoomIn">放大</el-button>
       <el-button size="small" @click="zoomOut">缩小</el-button>
       <el-button size="small" @click="zoomReset">复位</el-button>
       <el-dropdown size="small" trigger="click" @command="doExport">
@@ -24,7 +23,6 @@
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
     <div class="canvas-outer">
-    <BirthDeathSwitch @change="v => showBirthDeath = v" />
       <div ref="wrapRef" class="canvas-wrap"
            @wheel.prevent="onWheel"
            @mousedown="onDown"
@@ -68,6 +66,7 @@
                     :font-size="DEAD_MARK.fontSize" font-weight="bold" font-family="Songti SC, SimSun, serif"
                     :fill="DEAD_MARK.ink">{{ DEAD_MARK.text }}</text>
             </g>
+            <text v-if="showBirthDeath && n.life" :x="n.x" :y="n.top + 14 + n.chars.length * 18 + 4" text-anchor="middle" font-size="8" fill="#8c5a3c" class="node-life">{{ n.life }}</text>
             <!-- 配偶：与本人并排（右侧），正配/继配标签在配偶名字的右边 -->
             <g v-for="(sp, si) in n.spouses" :key="'sp' + si">
               <text v-for="(ch, ci) in sp.chars" :key="ci" :x="n.x + 46 + si * 44" :y="n.top + 14 + ci * 16"
@@ -106,8 +105,9 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import api from '../api'
-import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
-const showBirthDeath = ref(true)
+import { concreteLifeDates } from '../utils/dateFormat'
+import { showBirthDeathState } from '../utils/birthDeathSetting'
+const showBirthDeath = showBirthDeathState // 共享状态，各视图即时同步
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
@@ -133,8 +133,7 @@ const router = useRouter()
 const members = ref([])
 const zoom = ref(1)
 const showGenLabel = ref(true)
-const showDeadMark = ref(localStorage.getItem('text_show_dead_mark') !== '0') // 已逝标记开关，默认显示，本地持久化
-watch(showDeadMark, v => localStorage.setItem('text_show_dead_mark', v ? '1' : '0'))
+const showDeadMark = showBirthDeathState // 纯文字不单独加生卒开关：图例男女后「已逝」勾选控制生卒与已逝标记
 const exporting = ref(false)
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 
@@ -629,6 +628,7 @@ const layout = computed(() => {
         key: d.key,
         title: d.title
       })),
+      life: concreteLifeDates(n),
       outCopy: !!n._outCopy,
       isCopy: !!n._adoptCopy
     }

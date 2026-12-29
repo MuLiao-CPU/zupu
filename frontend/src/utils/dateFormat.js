@@ -281,3 +281,9 @@ export function displayDeathRaw(p) {
   }
   return ''
 }
+
+// 树图节点生卒：只写具体日期（含时辰），无具体日期不写空标记；开关关时视图不调用
+export function concreteLifeDates(p) {
+  if (!p) return ''
+  return [formatBirthDate(p), formatDeathDate(p)].filter(Boolean).join(' — ')
+}

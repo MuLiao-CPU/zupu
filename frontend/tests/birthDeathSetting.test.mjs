@@ -48,7 +48,7 @@ test('load 每次复核服务器：垂珠关生卒后切视图读到关', async 
   assert.equal(await loadShowBirthDeath(), false)
 })
 
-test('save 成功更新共享状态；失败不污染', async () => {
+test('save 即时生效；服务器失败本地生效不回滚', async () => {
   _resetBirthDeathCache()
   syncShowBirthDeath(true)
   let fail = false
@@ -60,7 +60,7 @@ test('save 成功更新共享状态；失败不污染', async () => {
   assert.equal(showBirthDeathState.value, false)
   fail = true
   await assert.rejects(() => saveShowBirthDeath(true))
-  assert.equal(showBirthDeathState.value, false, '保存失败不得把状态改成开')
+  assert.equal(showBirthDeathState.value, true, '保存失败仍本地生效，不回滚成不管用')
 })
 
 test('load 失败不毒化缓存：下次仍复核', async () => {

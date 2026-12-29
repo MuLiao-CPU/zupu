@@ -15,6 +15,13 @@ export const showBirthDeathState = ref(true)
 
 let cached = null
 let apiImpl = api
+const LS_KEY = 'show_birth_death_override'
+function localOverride() {
+  try { const v = globalThis.localStorage?.getItem(LS_KEY); return v === '1' ? true : v === '0' ? false : null } catch { return null }
+}
+function setLocalOverride(v) {
+  try { if (v === null) globalThis.localStorage?.removeItem(LS_KEY); else globalThis.localStorage?.setItem(LS_KEY, v ? '1' : '0') } catch {}
+}
 
 // 设置值解析：后端 GET 返回布尔，但旧库/旧客户端可能存字符串 '1'/'0'/'true'/'false'
 // 或数字 1/0，一律按真实含义认；缺失/空串用默认值（生卒/垂珠板块默认开、配偶名稱默认关）。
@@ -31,6 +38,8 @@ export function syncShowBirthDeath(on) {
 }
 
 export async function loadShowBirthDeath() {
+  const ov = localOverride()
+  if (ov !== null) return syncShowBirthDeath(ov) // 服务器保存失败时的本地生效值，不被复核冲掉
   try {
     const { data } = await apiImpl.get('/settings/family-surname')
     return syncShowBirthDeath(parseSwitchValue(data && data.chuizhu_show_death_year, true))
@@ -41,9 +50,16 @@ export async function loadShowBirthDeath() {
 }
 
 export async function saveShowBirthDeath(on) {
-  await apiImpl.put('/settings/family-surname', { chuizhu_show_death_year: !!on })
-  return syncShowBirthDeath(on)
+  const v = syncShowBirthDeath(on) // 先即时生效，开关点了必须立刻变
+  try {
+    await apiImpl.put('/settings/family-surname', { chuizhu_show_death_year: v })
+    setLocalOverride(null)
+  } catch (e) {
+    setLocalOverride(v) // 无系统设置权限等保存失败：本地持久生效，不回滚成不管用
+    throw e
+  }
+  return v
 }
 
-export function _resetBirthDeathCache() { cached = null; showBirthDeathState.value = true }
+export function _resetBirthDeathCache() { cached = null; showBirthDeathState.value = true; setLocalOverride(null) }
 export function _setBirthDeathApiForTest(fake) { apiImpl = fake || api }

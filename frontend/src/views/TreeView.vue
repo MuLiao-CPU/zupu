@@ -98,6 +98,7 @@
               <text v-for="(ch, ci) in n.nameChars" :key="'nc'+ci"
                 :x="n.x - 42" :y="n.textStartY + ci * LINE_H" text-anchor="middle"
                 class="node-name" :fill="n.dead ? NAME_INK.dead : NAME_INK.alive">{{ ch }}</text>
+              <text v-if="showBirthDeath && concreteLifeDates(n)" :x="n.x" :y="n.y + 74" text-anchor="middle" font-size="9" fill="#8c5a3c" class="node-life">{{ concreteLifeDates(n) }}</text>
               <!-- 字辈竖排（名字下方） -->
               <text v-for="(ch, ci) in n.subChars" :key="'sc'+ci"
                 :x="n.x - 42" :y="n.textStartY + n.nameChars.length * LINE_H + ci * SUB_LINE_H" text-anchor="middle"
@@ -271,7 +272,8 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
-const showBirthDeath = ref(true)
+import { showBirthDeathState } from '../utils/birthDeathSetting'
+const showBirthDeath = showBirthDeathState // 共享状态，各视图即时同步
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, sortSpousesByOrder, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
 import { spouseMaritalMark, spouseStatusLabel, spouseOrderNo } from '../utils/spouseStatus'
 import { spouseDisplayType, spouseTypeText } from '../utils/sonInLaw'
@@ -288,7 +290,7 @@ import { branchCtx } from '../utils/branchContext'
 import FontPicker from '../components/FontPicker.vue'
 import { treeFontActive, treeFontStyle } from '../utils/treeFonts'
 import { ArrowDown } from '@element-plus/icons-vue'
-import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
+import { formatLifeDates, concreteLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
 import { memberKnown, lostContactText, NO_HEIR } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'

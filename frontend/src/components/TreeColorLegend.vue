@@ -6,7 +6,7 @@
     <template v-if="isText">
       <span class="lg-item"><i class="lg-text" :style="{ color: NAME_INK.alive }">男</i></span>
       <span class="lg-item"><i class="lg-text" :style="{ color: SEX_NODE_COLORS.female.text }">女</i></span>
-      <span class="lg-item"><i class="lg-swatch lg-swatch-dead" :style="{ background: DEAD_MARK.fill, color: DEAD_MARK.ink }">{{ DEAD_MARK.text }}</i>已逝</span>
+      <label class="lg-item lg-dead-toggle" title="勾选显示生卒（含时间）与已逝标记，取消隐藏"><input type="checkbox" :checked="showBirthDeathState" @change="onDeadToggle" /><i class="lg-swatch lg-swatch-dead" :style="{ background: DEAD_MARK.fill, color: DEAD_MARK.ink }">{{ DEAD_MARK.text }}</i>已逝</label>
     </template>
     <!-- 宝塔式 / 苏式垂吊 / 苏式垂丝：节点是底色块，图例仍用色块 -->
     <template v-else>
@@ -20,13 +20,16 @@
 <script setup>
 // 节点配色图例（工具栏；不进 SVG/导出/谱书）。色值全部来自 utils/treePalette.js。
 // variant="box"（默认，宝塔/垂吊/垂丝）：底色色块；variant="text"（纯文字连线）：文字颜色示例。
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
+import { loadShowBirthDeath, saveShowBirthDeath, showBirthDeathState } from '../utils/birthDeathSetting'
 import { SEX_NODE_COLORS, DEAD_MARK, NAME_INK } from '../utils/treePalette'
 
 const props = defineProps({
   variant: { type: String, default: 'box' }
 })
 const isText = computed(() => props.variant === 'text')
+onMounted(() => { if (isText.value) loadShowBirthDeath() })
+async function onDeadToggle(e) { try { await saveShowBirthDeath(e.target.checked) } catch {} }
 </script>
 
 <style scoped>
@@ -34,5 +37,6 @@ const isText = computed(() => props.variant === 'text')
 .lg-item { display: inline-flex; align-items: center; gap: 4px; }
 .lg-swatch { display: inline-block; box-sizing: border-box; width: 14px; height: 14px; border-radius: 3px; border: 1px solid transparent; font-style: normal; font-size: 10px; line-height: 12px; text-align: center; }
 .lg-swatch-dead { font-size: 9px; }
+.lg-dead-toggle { cursor: pointer; }
 .lg-text { font-style: normal; font-weight: 600; font-size: 13px; line-height: 14px; font-family: "Songti SC", "SimSun", serif; }
 </style>

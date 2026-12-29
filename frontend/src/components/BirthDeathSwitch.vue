@@ -18,10 +18,8 @@ async function onChange(v) {
   emit('change', v)
   try { await saveShowBirthDeath(v); ElMessage.success(v ? '已显示生卒' : '已隐藏生卒（生年卒年都不显示）') }
   catch (e) {
-    // 保存失败：开关与宿主视图一起回滚，不留「界面关了、服务器还开着」的假象
-    showBirthDeathState.value = !v
-    emit('change', !v)
-    ElMessage.error('生卒开关保存失败：' + (e?.response?.data?.error || e?.message || e))
+    // 服务器保存失败仍本地生效（birthDeathSetting 已持久化），不回滚
+    ElMessage.warning((v ? '已显示生卒' : '已隐藏生卒') + '（本地生效，服务器保存失败）')
   }
 }
 </script>

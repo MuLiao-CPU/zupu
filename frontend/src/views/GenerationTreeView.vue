@@ -112,6 +112,7 @@
               <circle v-for="(d, di) in n.markDots" :key="'md' + di"
                       :cx="n.cx + (di - (n.markDots.length - 1) / 2) * 8" :cy="n.y - R - 6" r="2.6"
                       :fill="d.color" class="adopt-dot" :data-rel="d.key || null"><title>{{ d.title }}</title></circle>
+              <text v-if="showBirthDeath && concreteLifeDates(n.m)" :x="n.cx" :y="n.y + R + 34" text-anchor="middle" font-size="9" fill="#8c5a3c" class="node-life">{{ concreteLifeDates(n.m) }}</text>
               <text v-for="(ch, ci) in n.chars" :key="'nc' + ci"
                     :x="n.cx" :y="n.y + R + 16 + ci * NAME_LH" text-anchor="middle"
                     font-family="Kaiti, STKaiti, KaiTi, Songti SC, SimSun, serif"
@@ -190,7 +191,9 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
-const showBirthDeath = ref(true)
+import { concreteLifeDates } from '../utils/dateFormat'
+import { showBirthDeathState } from '../utils/birthDeathSetting'
+const showBirthDeath = showBirthDeathState // 共享状态，各视图即时同步
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
 import { bookLayoutErrorText } from '../utils/bookLayoutSafe'
 import { spouseMaritalMark } from '../utils/spouseStatus'

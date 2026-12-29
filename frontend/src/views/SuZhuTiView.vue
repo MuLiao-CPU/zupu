@@ -594,7 +594,7 @@ import { fetchShrineGrave } from '../utils/shrineGrave'
 import EventsPage from '../components/book/EventsPage.vue'
 import TcyText from '../components/TcyText.vue'
 import { sliceVerticalText } from '../utils/verticalText'
-import { parseSwitchValue, saveShowBirthDeath, syncShowBirthDeath } from '../utils/birthDeathSetting'
+import { parseSwitchValue, saveShowBirthDeath, syncShowBirthDeath, loadShowBirthDeath } from '../utils/birthDeathSetting'
 import { renumberSheetsForWushi } from '../utils/wushiRenumber'
 
 // 條首小字「某公第幾子」→ 固定兩段：{ f: 父名＋公, r: 行第 }（缓存，模板每格只解析一次）
@@ -2134,7 +2134,7 @@ async function loadAll() {
     // 开关值布尔/字符串（"1"/"0"）都认（parseSwitchValue）；生卒同步进共享状态，
     // 切到牒记/树图时 BirthDeathSwitch 读到的就是这里的最新值（问题3）
     spouseShowName.value = parseSwitchValue(b.data && b.data.spouse_show_name, false)
-    showBirthDeath.value = syncShowBirthDeath(parseSwitchValue(b.data && b.data.chuizhu_show_death_year, true))
+    showBirthDeath.value = await loadShowBirthDeath()
     showFivefu.value = parseSwitchValue(b.data && b.data.chuizhu_show_fivefu, true)
     showChart.value = parseSwitchValue(b.data && b.data.chuizhu_show_chart, true)
     showWushi.value = parseSwitchValue(b.data && b.data.chuizhu_show_wushi, true)
@@ -2452,9 +2452,8 @@ async function onShowBirthDeathChange(v) {
     await saveShowBirthDeath(on)
     ElMessage.success(on ? '垂珠已显示生卒' : '垂珠已隐藏生卒（生年卒年都不显示）')
   } catch (e) {
-    showBirthDeath.value = !on
-    syncShowBirthDeath(!on)
-    ElMessage.error('生卒开关设定保存失败：' + (e?.response?.data?.error || e?.message || e))
+    showBirthDeath.value = on // 本地生效，不回滚
+    ElMessage.warning((on ? '垂珠已显示生卒' : '垂珠已隐藏生卒') + '（本地生效，服务器保存失败）')
   }
   await rebuildAfterReorder()
 }
