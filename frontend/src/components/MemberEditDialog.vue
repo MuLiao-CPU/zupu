@@ -1,5 +1,6 @@
 <template>
-    <el-dialog :model-value="modelValue" @update:model-value="v => emit('update:modelValue', v)" :title="editForm.id ? '编辑成员' : '新增成员'" width="750px">
+    <el-dialog :model-value="modelValue" @update:model-value="v => emit('update:modelValue', v)" @closed="onDialogClosed" :title="editForm.id ? '编辑成员' : (newTitle || '新增成员')" width="750px">
+      <el-alert v-if="hint && !editForm.id" type="info" :closable="false" show-icon :title="hint" style="margin-bottom:12px" />
       <el-form :model="editForm" label-width="90px">
         <el-row :gutter="12">
           <el-col :span="8"><el-form-item label="姓"><el-input v-model="editForm.surname" :disabled="!allowForeignSurname" :placeholder="allowForeignSurname ? '可填外姓，留空=本族姓' : ''" /></el-form-item></el-col>
@@ -237,6 +238,7 @@ import { isJiantiao, adoptRoomOptions, legacyRoomIdOf, LINE_FOSTER } from '../ut
 import { isRuzhui, ruzhuiWife, ruzhuiSuspectWife } from '../utils/ruzhui'
 import { normalizeMemberGeneration } from '../utils/memberGeneration'
 import { lineageParentId } from '../utils/lineage'
+import { previewGenerationShift, confirmGenerationShift } from '../utils/generationShift'
 import HanziPicker from './HanziPicker.vue'
 
 // 十二时辰（存单字，显示补「时」）
@@ -257,11 +259,25 @@ const props = defineProps({
   // 外姓入谱（外姓同宗）开关：开时姓氏栏可自由填写/修改；关时固定本族姓（改前行为）
   allowForeignSurname: { type: Boolean, default: false },
   // 复姓表（后端 /settings/family-surname 下发）：姓 1 字 + 名 2 字以上时检测「疑似复姓」
-  compoundSurnames: { type: Array, default: () => [] }
+  compoundSurnames: { type: Array, default: () => [] },
+  // 新增时的弹窗标题（宝塔式方位快捷添加用：「新增父亲/新增兄妹/新增儿子…」；编辑时仍为「编辑成员」）
+  newTitle: { type: String, default: '新增成员' },
+  // 新增时的顶部说明条（快捷添加的上下文与预填说明；编辑时不显示）
+  hint: { type: String, default: '' },
+  // 保存后是否弹「新增成员初始密码」：宝塔式方位快捷添加是连续操作（可能紧接着世代顺移确认/刷新图），
+  // 传 false 时不在弹窗上再叠一层初始密码框；常规新增/编辑入口保持 true（改前行为）。
+  showAccountPw: { type: Boolean, default: true }
 })
-const emit = defineEmits(['update:modelValue', 'saved'])
+const emit = defineEmits(['update:modelValue', 'saved', 'closed'])
 const acctPw = ref({ visible: false, name: '', password: '' })
 watch(() => props.modelValue, (v) => { if (v) openEdit() })
+// 关闭原因：保存成功关闭（true）还是取消/点叉/ESC（false）。给父组件区分「保存后待办」与「取消清场」
+let closedBySave = false
+function onDialogClosed() {
+  const saved = closedBySave
+  closedBySave = false
+  emit('closed', { saved })
+}
 
 const editForm = reactive({})
 
@@ -828,49 +844,6 @@ function escHtml(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))
 }
 
-// 世代顺移预览：向后端要「谁从几世变几世」的清单（只读，不写库）
-async function previewGenerationShift(payload) {
-  try {
-    const { data } = await api.post('/members/generation-preview', payload)
-    return data || null
-  } catch (e) {
-    return null // 预览失败不阻塞保存（新版后端保存时仍会兜底重算）
-  }
-}
-
-function generationShiftHtml(plan) {
-  const rows = Array.isArray(plan.changes) ? plan.changes : []
-  const shown = rows.slice(0, 30)
-  const html = shown.map(e => {
-    const rel = e.relation ? `（${escHtml(e.relation)}）` : ''
-    const detail = e.changed
-      ? `第 ${e.from} 世 → <b style="color:#e6a23c">第 ${e.to} 世</b>`
-      : `第 ${e.to} 世（不变）`
-    return `<div style="line-height:1.9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(e.name)}${rel}：${detail}</div>`
-  }).join('')
-  const more = rows.length > shown.length ? `<div style="color:#909399">… 等共 ${rows.length} 人</div>` : ''
-  return `<div style="max-width:540px">
-    <div style="color:#606266;line-height:1.7;margin-bottom:6px">按父系层数重算整支，保存后以下成员的世代会顺移：</div>
-    <div style="max-height:300px;overflow:auto;border-top:1px solid #ebeef5;border-bottom:1px solid #ebeef5;padding:6px 0">${html}${more}</div>
-    <div style="color:#909399;font-size:12px;line-height:1.7;margin-top:6px">确认后保存并生效；点「取消」不保存。</div>
-  </div>`
-}
-
-async function confirmGenerationShift(plan) {
-  try {
-    await ElMessageBox.confirm(generationShiftHtml(plan), '世代自动顺移', {
-      dangerouslyUseHTMLString: true,
-      type: 'warning',
-      confirmButtonText: '确认并保存',
-      cancelButtonText: '取消',
-      closeOnClickModal: false
-    })
-    return true
-  } catch (e) {
-    return false
-  }
-}
-
 function showAccountPasswords(list) {
   const html = `<div style="line-height:2">${list.map(x => `<div><b>${escHtml(x.name)}</b>：<span style="font-family:monospace">${escHtml(x.password)}</span></div>`).join('')}</div>
     <div style="color:#909399;font-size:12px;margin-top:6px">首次登录请输入姓名与上列初始密码；登录后请尽快修改。</div>`
@@ -988,9 +961,12 @@ async function saveMember() {
     return
   }
   if (r.data && r.data.draft) {
+    closedBySave = true
     emit('update:modelValue', false)
     ElMessage.success(r.data.message || '已提交审核')
     if (childRows.length) ElMessage.warning('子女需等审核通过后再添加到该成员（成员详情 → 添加子女）')
+    // 告诉父组件「保存流程已结束（但只是草稿）」：宝塔式快捷添加据此不再做改父母/排行等后续写库
+    emit('saved', { ...(r.data || {}), _draft: true })
     return
   }
   // 新增成员成功后，紧接着把「添加子女」里的子女一起建好（世代 = 当前成员 + 1）
@@ -1040,19 +1016,23 @@ async function saveMember() {
       }
     }
   }
+  closedBySave = true
   emit('update:modelValue', false)
   const shifted = Array.isArray(createdParent.generation_changes) ? createdParent.generation_changes.filter(x => x.changed).length : 0
+  // 把新建/更新后的成员对象回传给父组件（宝塔式方位快捷添加需要新成员的 id/世代/排行做后续关联）
   if (childErrors.length) {
     ElMessage.error(`成员已保存，但部分子女未添加：${childErrors.join('；')}`)
   } else {
     ElMessage.success(`已保存${childCount ? `（含 ${childCount} 名子女）` : ''}${shifted ? `，世代顺移 ${shifted} 人` : ''}`)
   }
-  if (passwords.length === 1) {
-    acctPw.value = { visible: true, name: passwords[0].name, password: passwords[0].password }
-  } else if (passwords.length > 1) {
-    showAccountPasswords(passwords)
+  if (props.showAccountPw) {
+    if (passwords.length === 1) {
+      acctPw.value = { visible: true, name: passwords[0].name, password: passwords[0].password }
+    } else if (passwords.length > 1) {
+      showAccountPasswords(passwords)
+    }
   }
-  emit('saved')
+  emit('saved', createdParent)
 }
 
 async function convertDate() {

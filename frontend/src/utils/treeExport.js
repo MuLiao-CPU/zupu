@@ -304,6 +304,9 @@ export function collectTreeBoxes(svgEl) {
   const els = svgEl.querySelectorAll('rect, circle, image, text, ellipse')
   for (const el of els) {
     if (el.closest('defs, clipPath, mask, marker, pattern, symbol')) continue
+    // 「已逝」角标（宝塔式）压在头像框内部，不参与分页避让：否则新增的小方块/文字会让
+    // 包围盒清单变化，可能影响切页位置（页数应与改前完全一致）。
+    if (el.closest('.node-dead-badge')) continue
     const tag = el.tagName.toLowerCase()
     if (tag === 'text' || tag === 'tspan') {
       if (!String(el.textContent || '').trim()) continue

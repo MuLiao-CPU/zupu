@@ -63,6 +63,7 @@ import { safeGeneration } from '../utils/memberGeneration'
 import { lineageParentId } from '../utils/lineage'
 import { rankNum, compareSiblings } from '../utils/rank'
 import { adoptMarksOf, adoptRowsAll, adoptRowColor, adoptRowLabel, adoptDisplayRow, isJiantiao, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
+import { daughterSpouseLabel } from '../utils/sonInLaw'
 
 const STORAGE_KEY = 'zupu_data_v4'
 
@@ -211,9 +212,14 @@ function memberToNode(m, adoptSonsByFather) {
   const rawGen = m.generation
   const dbGen = (rawGen === null || rawGen === undefined || rawGen === '') ? NaN : Number(rawGen)
   if (Number.isFinite(dbGen) && dbGen >= 0) node.gen = Math.trunc(dbGen)
-  // 把库里的名分带进树（传代树编辑弹窗里能直接回显，同步时也不会丢掉名分）
+  // 把库里的名分带进树（传代树编辑弹窗里能直接回显，同步时也不会丢掉名分）。
+  // 女儿（女性成员）的配偶不显示名分：一律带 入赘/女婿（未标=女婿），编辑弹窗也只给这两项。
+  const femaleOwner = Number(m.gender) === 2
   const roles = {}
-  sps.forEach((s, i) => { const r = spouseRoleOfType(s.type); if (r) roles[i] = r })
+  sps.forEach((s, i) => {
+    const r = femaleOwner ? daughterSpouseLabel(s) : spouseRoleOfType(s.type)
+    if (r) roles[i] = r
+  })
   if (Object.keys(roles).length) node.spRoles = roles
   // 后端 gender：1=男 2=女（其它=未填）。传代树内部只用 'f' 标女性，缺省=男
   if (Number(m.gender) === 2) node.gender = 'f'
@@ -576,6 +582,8 @@ function spouseTypeOf(node, i, fallback = '') {
   if (role === '继配') return '继配'
   if (role === '侧室' || role === '娶' || role === '聘') return '侧室'
   if (role === '配' || role === '原配') return '正配'
+  // 女儿（女性成员）的配偶：界面只显示 入赘/女婿，库里 type 固定为正配（后端同样兜底）
+  if (role === '入赘' || role === '女婿') return '正配'
   if (fallback) return fallback
   return i === 0 ? '正配' : '继配'
 }

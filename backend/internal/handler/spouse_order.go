@@ -50,6 +50,11 @@ func spouseSortOrderLimit(db *sql.DB, memberID, spouseID int64) int {
 //
 // spouseID = 0 表示新增（自己还不在库里）。即：正配占最前面的区块、继配接着、侧室接着。
 func spouseOrderRange(db *sql.DB, memberID, spouseID int64, typ string) (lo, hi int, err error) {
+	// 女儿（女性成员）的配偶不显示名分：老数据里遗留的 继配/侧室 也一律按「正配」区块处理（不改库）
+	ownerFemale := false
+	if g, ok := spouseOwnerGender(db, memberID); ok && g == 2 {
+		ownerFemale = true
+	}
 	rows, err := db.Query(`SELECT id, COALESCE(type,'') FROM spouses WHERE member_id = ?`, memberID)
 	if err != nil {
 		return 0, 0, err
@@ -67,6 +72,9 @@ func spouseOrderRange(db *sql.DB, memberID, spouseID int64, typ string) (lo, hi 
 			continue
 		}
 		tr := spouseTypeRank(t)
+		if ownerFemale {
+			tr = 1
+		}
 		if tr < r {
 			lt++
 		}
@@ -88,6 +96,10 @@ func validateSpouseSortOrder(db *sql.DB, memberID, spouseID int64, typ string, o
 	}
 	if order < 0 {
 		return fmt.Errorf("婚次必须是正整数（1~N）")
+	}
+	// 女儿（女性成员）的配偶名分固定为「正配」，校验也按正配（界面不显示名分）
+	if g, ok := spouseOwnerGender(db, memberID); ok && g == 2 {
+		typ = "正配"
 	}
 	// 名分与婚次都没变：保持原值（兼容老库里唯一配偶原本就是第 1 任的继配/侧室）。
 	if spouseID > 0 {

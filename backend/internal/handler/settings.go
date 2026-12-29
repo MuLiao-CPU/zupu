@@ -149,7 +149,7 @@ func (h *SettingsHandler) GetVersion(c *gin.Context) {
 	var val string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'version'`).Scan(&val)
 	if val == "" {
-		val = "1.4.6"
+		val = "1.4.7"
 	}
 	var sinceStr string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'deployed_at'`).Scan(&sinceStr)
@@ -163,6 +163,15 @@ func (h *SettingsHandler) GetVersion(c *gin.Context) {
 func AllowForeignSurname(db *sql.DB) bool {
 	var v string
 	db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'allow_foreign_surname'), '0')`).Scan(&v)
+	return v == "1" || v == "true"
+}
+
+// TreeQuickAdd 宝塔式「选中人物 → 四周方位快捷添加」开关（settings.tree_quick_add），默认关。
+// 关 = 点击节点仍直接打开资料卡（改前行为）；开 = 点击节点先选中，四周出现 上父/左兄妹/右配偶/下子女。
+// 本开关只影响前端宝塔式（/tree）的交互，不改任何成员/配偶数据。
+func TreeQuickAdd(db *sql.DB) bool {
+	var v string
+	db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'tree_quick_add'), '0')`).Scan(&v)
 	return v == "1" || v == "true"
 }
 
@@ -220,6 +229,54 @@ func InitialPassword(db *sql.DB, fallback func() string) string {
 		return ""
 	}
 	return fallback()
+}
+
+// ======================== 世系图节点配色 ========================
+// 宝塔式 / 纯文字 / 苏式垂吊 / 苏式垂丝 共用（世代分层图自带「女」标记，不读这两项）。
+// settings 表只存「主色」（在世底色 #rrggbb，键 tree_male_color / tree_female_color）；
+// 已逝色、描边由前端 utils/treePalette.js 按主色自动推导（不另存一套色值）。
+const (
+	DefaultTreeMaleColor   = "#e8d5b8" // 男（儿子）· 改前宣纸色
+	DefaultTreeFemaleColor = "#f6dce2" // 女（女儿）· 改前粉色
+)
+
+// isHexColor 判断是否为 #rrggbb 形式（大小写均可）
+func isHexColor(s string) bool {
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for i := 1; i < 7; i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeTreeColor 规范化主色：#rrggbb 小写；空/非法回落默认值
+func normalizeTreeColor(v, def string) string {
+	s := strings.ToLower(strings.TrimSpace(v))
+	if !isHexColor(s) {
+		return def
+	}
+	return s
+}
+
+func treeColorSetting(db *sql.DB, key, def string) string {
+	var v string
+	db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = ?), '')`, key).Scan(&v)
+	return normalizeTreeColor(v, def)
+}
+
+// TreeMaleColor 儿子（男）节点主色（settings.tree_male_color，默认 #e8d5b8）
+func TreeMaleColor(db *sql.DB) string {
+	return treeColorSetting(db, "tree_male_color", DefaultTreeMaleColor)
+}
+
+// TreeFemaleColor 女儿（女）节点主色（settings.tree_female_color，默认 #f6dce2）
+func TreeFemaleColor(db *sql.DB) string {
+	return treeColorSetting(db, "tree_female_color", DefaultTreeFemaleColor)
 }
 
 // GetFamilySurname 获取家族姓氏
@@ -286,6 +343,11 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 		// 兼容旧前端/旧脚本：布尔值表示是否「全部按农历」
 		"date_display_lunar":    dateDisplayMode == dbpkg.DateDisplayLunar,
 		"allow_foreign_surname": AllowForeignSurname(h.DB),
+		// 宝塔式方位快捷添加开关（默认关）：开=点选人物后四周出现 上父/左兄妹/右配偶/下子女
+		"tree_quick_add": TreeQuickAdd(h.DB),
+		// 世系图节点主色（宝塔/纯文字/垂吊/垂丝共用；已逝色/描边由前端按主色自动推导）
+		"tree_male_color":   TreeMaleColor(h.DB),
+		"tree_female_color": TreeFemaleColor(h.DB),
 		// 固定初始密码开关 + 是否已设置（不回显明文，安全优先；改密/清空走 PUT）
 		"use_fixed_initial_password": UseFixedInitialPassword(h.DB),
 		"fixed_initial_password_set": utf8.RuneCountInString(fixedInitialPasswordStored(h.DB)) >= FixedInitialPasswordMinLen,
@@ -326,6 +388,10 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 		DateDisplayMode      *string `json:"date_display_mode"`
 		DateDisplayLunar     *bool   `json:"date_display_lunar"` // 兼容旧客户端（true→lunar，false→auto）
 		AllowForeignSurname  *bool   `json:"allow_foreign_surname"`
+		TreeQuickAdd         *bool   `json:"tree_quick_add"` // 宝塔式方位快捷添加（默认关）
+		// 世系图节点主色（#rrggbb；不传=保持原值，空串=恢复默认；已逝色/描边由前端推导）
+		TreeMaleColor   *string `json:"tree_male_color"`
+		TreeFemaleColor *string `json:"tree_female_color"`
 		// 固定初始密码：开关 + 固定密码（password 输入；空串=清除；至少 6 位）
 		UseFixedInitialPassword *bool   `json:"use_fixed_initial_password"`
 		FixedInitialPassword    *string `json:"fixed_initial_password"`
@@ -340,6 +406,30 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	// 世系图主色先校验再写库（非法值直接 400，避免其它字段被半写入）：
+	// 不传该字段 = 保持原值；传空串 = 恢复默认；其余必须为 #rrggbb（统一小写入库）。
+	treeColorValue := func(v *string, def, name string) (string, bool) {
+		if v == nil {
+			return "", true
+		}
+		s := strings.ToLower(strings.TrimSpace(*v))
+		if s == "" {
+			return def, true
+		}
+		if !isHexColor(s) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": name + " 需为 #rrggbb 颜色值"})
+			return "", false
+		}
+		return s, true
+	}
+	treeMaleValue, okMale := treeColorValue(body.TreeMaleColor, DefaultTreeMaleColor, "tree_male_color")
+	if !okMale {
+		return
+	}
+	treeFemaleValue, okFemale := treeColorValue(body.TreeFemaleColor, DefaultTreeFemaleColor, "tree_female_color")
+	if !okFemale {
 		return
 	}
 	// 仅当该字段被提交时才写入（未提交 → 保持原值，实现字段级部分更新）
@@ -451,6 +541,21 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 		}
 		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('allow_foreign_surname', ?)`, v)
 	}
+	// 宝塔式方位快捷添加开关（不传则保持原值）；默认关，0/1 存库
+	if body.TreeQuickAdd != nil {
+		v := "0"
+		if *body.TreeQuickAdd {
+			v = "1"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('tree_quick_add', ?)`, v)
+	}
+	// 世系图节点主色（不传则保持原值；空串已换算为默认值；只存主色，已逝/描边前端推导）
+	if body.TreeMaleColor != nil {
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('tree_male_color', ?)`, treeMaleValue)
+	}
+	if body.TreeFemaleColor != nil {
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('tree_female_color', ?)`, treeFemaleValue)
+	}
 	// 固定初始密码密码本体：提交了就校验并落库（空串 = 清空，回落随机/姓名派生）；不回显明文
 	if body.FixedInitialPassword != nil {
 		pw := strings.TrimSpace(*body.FixedInitialPassword)
@@ -494,6 +599,8 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 		"date_display_lunar":         DateDisplayMode(h.DB) == dbpkg.DateDisplayLunar,
 		"use_fixed_initial_password": UseFixedInitialPassword(h.DB),
 		"fixed_initial_password_set": utf8.RuneCountInString(fixedInitialPasswordStored(h.DB)) >= FixedInitialPasswordMinLen,
+		"tree_male_color":            TreeMaleColor(h.DB),
+		"tree_female_color":          TreeFemaleColor(h.DB),
 	})
 }
 

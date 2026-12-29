@@ -40,9 +40,9 @@
                 <text v-for="(ch, ci) in n.chars" :key="'nm' + ci" :x="n.x" :y="n.top + 12 + ci * 18"
                       text-anchor="middle" font-size="17" fill="#2f2a22" class="nm">{{ ch }}</text>
                 <g v-for="(sp, si) in n.spouses" :key="'sp' + si">
-                  <text v-for="(ch, ci) in sp.chars" :key="'sc' + ci" :x="n.x + SPW + si * SPW" :y="n.top + 12 + ci * 17"
+                  <text v-for="(ch, ci) in sp.chars" :key="'sc' + ci" :x="n.x + sp.x" :y="n.top + 12 + ci * 17"
                         text-anchor="middle" font-size="15" fill="#7a6a52" class="nm">{{ ch }}</text>
-                  <text v-for="(ch, ci) in sp.typeChars" :key="'st' + ci" :x="n.x + SPW + 13 + si * SPW" :y="n.top + 18 + ci * 12"
+                  <text v-for="(ch, ci) in sp.typeChars" :key="'st' + ci" :x="n.x + sp.x + 13" :y="n.top + 18 + ci * 12"
                         text-anchor="middle" font-size="11" fill="#b9b0a0">{{ ch }}</text>
                 </g>
               </g>
@@ -59,8 +59,8 @@ import { ref, computed, onMounted } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiMark } from '../utils/ruzhui'
-import { spouseMaritalMark } from '../utils/spouseStatus'
+import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
+import { spouseTypeText } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
 import { compareSiblings } from '../utils/rank'
 import BookPageChrome from './BookPageChrome.vue'
@@ -91,6 +91,20 @@ const COL_GAP = 9         // 相邻叶子之间横向间隔（18→9：成员之
 const TOP_PAD = 26        // 块内顶部留白
 const LABEL_W = 38        // 块内左侧「世代小字」栏宽度（标签写在块内，不越出书芯）
 
+// 配偶列：按顺序累加 x（女儿配偶的名分列直接写 入赘/女婿，不再另挂标签列）
+function buildSpouses(sps, ownerGender = 0) {
+  const out = []
+  let x = SPW
+  ;(sps || []).forEach((sp) => {
+    out.push({
+      x,
+      chars: Array.from(sp.name || ((sp.surname || '') + (sp.given_name || '')) || '氏'),
+      typeChars: Array.from(spouseTypeText(sp, '配', ownerGender))
+    })
+    x += SPW
+  })
+  return out
+}
 const nm = m => m.name || ((m.surname || '') + (m.given_name || '')) || '（无名）'
 const cnNum = (n) => {
   const CN = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十']
@@ -130,7 +144,8 @@ const SPAN = 5
 const pages = computed(() => {
   errMsg.value = ''
   try {
-    const list = members.value || []
+    // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变
+    const list = decorateRuzhuiHang(members.value || [])
     if (!list.length) return []
     const genOf = m => Number(m.generation) || 0
     const byId = new Map(list.map(m => [m.id, m]))
@@ -176,8 +191,10 @@ const pages = computed(() => {
     function layoutBlock(ids) {
       const set = new Set(ids)
       const rpOf = (id) => {                   // 名字右侧到配偶结束的宽度
-        const ns = (byId.get(id)?.spouses || []).length
-        return ns ? SPW * ns + 20 : 12        // 配偶列 + 右侧「正配」小字
+        const sps = byId.get(id)?.spouses || []
+        if (!sps.length) return 12            // 没有配偶：只留右侧小字
+        // 配偶列 + 右侧名分小字（女儿配偶写 入赘/女婿，不再另占标签列）
+        return sps.length * SPW + 20
       }
       const wOf = id => LP + rpOf(id)
       const kidsIn = id => kidsOf(id).filter(k => set.has(k.id)).map(k => k.id)
@@ -251,10 +268,7 @@ const pages = computed(() => {
         return {
           id, x: b.L.X.get(id), top: b.L.Y.get(id),
           chars: Array.from(nm(m)), rankChars: rankChars(m), markCols: markCols(m, kidsOf(id).length > 0),
-          spouses: (m.spouses || []).map(sp => ({
-            chars: Array.from(sp.name || ((sp.surname || '') + (sp.given_name || '')) || '氏'),
-            typeChars: Array.from((sp.type || '配') + (spouseMaritalMark(sp) ? '（' + spouseMaritalMark(sp) + '）' : ''))
-          }))
+          spouses: buildSpouses(m.spouses || [], m.gender)
         }
       })
       const lines = []

@@ -106,22 +106,26 @@ func buildKinIndex(db *sql.DB) *kinIndex {
 	}
 
 	// 配偶：spouses 表无性别列，按配偶（member）的相反性别推断；世代/内外纪随配偶
-	srows, err := db.Query(`SELECT id, member_id, surname, given_name, name, type, birth_gregorian FROM spouses ORDER BY member_id, ` + spouseOrderColumns)
+	srows, err := db.Query(`SELECT id, member_id, surname, given_name, name, type, birth_gregorian, COALESCE(son_in_law_type,'') FROM spouses ORDER BY member_id, ` + spouseOrderColumns)
 	if err == nil {
 		for srows.Next() {
 			s := &kinNode{}
 			var memberID int64
-			var birth string
-			if err := srows.Scan(&s.spouseID, &memberID, &s.surname, &s.givenName, &s.name, &s.spType, &birth); err != nil {
+			var birth, typ, sil string
+			if err := srows.Scan(&s.spouseID, &memberID, &s.surname, &s.givenName, &s.name, &typ, &birth, &sil); err != nil {
 				continue
 			}
 			s.birthYear = kinBirthYear(birth)
 			idx.spouses[s.spouseID] = s
 			if p := idx.members[memberID]; p != nil {
+				// 女儿（女性成员）的配偶：关系标签显示 入赘/女婿（未标=女婿），不显示正配/继配/侧室
+				s.spType = spouseDisplayType(typ, sil, p.gender)
 				s.gender = kinOppositeGender(p.gender)
 				s.generation = p.generation
 				s.recordType = p.recordType
 				p.spouses = append(p.spouses, s)
+			} else {
+				s.spType = typ
 			}
 		}
 		srows.Close()

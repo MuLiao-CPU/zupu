@@ -3,8 +3,9 @@
 //   ② 妻由「他的子女的 mother_id」推断（多个生母取子女最多者）；
 //   ③ 主根：每个纪别只一个主根（世代最上 → 支系最大 → id 最小），入赘不算根；
 //      老数据单根仍返回该根（不改老显示）。
-import { isRuzhui, ruzhuiWifeId, ruzhuiShortLabel, ruzhuiText, isRuzhuiSuspect, ruzhuiSuspectWife, ruzhuiSuspectIds } from '../frontend/src/utils/ruzhui.js'
+import { isRuzhui, ruzhuiWifeId, ruzhuiShortLabel, ruzhuiText, isRuzhuiSuspect, ruzhuiSuspectWife, ruzhuiSuspectIds, decorateRuzhuiHang } from '../frontend/src/utils/ruzhui.js'
 import { pickMainRootIds } from '../frontend/src/utils/mainRoot.js'
+import { lineageParentId } from '../frontend/src/utils/lineage.js'
 
 let failed = 0
 const ok = (cond, msg) => { if (cond) console.log('✅ ' + msg); else { console.error('❌ ' + msg); failed++ } }
@@ -104,6 +105,55 @@ for (const ct of ['本生', '嗣子', '兼祧', '养子', '出继外姓', '']) o
   ]
   const mains = pickMainRootIds(list)
   ok(mains.has(1) && mains.has(2), '外纪/内纪各有一个主根（跨纪开基不变）')
+}
+
+// ===== 入赘挂岳父（显示层，不改库）=====
+{
+  const base = () => [
+    { id: 1, name: '李祖', gender: 1, generation: 1, record_type: '内纪', clan_type: '本生' },
+    { id: 2, name: '李秀', gender: 2, generation: 2, father_id: 1, record_type: '内纪', clan_type: '本生' },
+    { id: 3, name: '王赘', gender: 1, generation: 1, record_type: '内纪', clan_type: '入赘' },
+    { id: 4, name: '王儿', gender: 1, generation: 2, father_id: 3, mother_id: 2, record_type: '内纪', clan_type: '本生' },
+    { id: 5, name: '王孙', gender: 1, generation: 3, father_id: 4, record_type: '内纪', clan_type: '本生' }
+  ]
+  const orig = base()
+  const dec = decorateRuzhuiHang(orig)
+  const m = dec.find(x => x.id === 3)
+  ok(m._ruzhui_attach === true, '推断到岳父（子女 mother_id→本谱女性→她的 father_id）→ 标记挂岳父')
+  ok(Number(m._ruzhui_father_id) === 1, '挂到的岳父 = 1')
+  ok(lineageParentId(m) === 1, 'lineageParentId 把入赘者显示挂在岳父下')
+  ok(Number(m.generation) === 2, '入赘者显示世代 = 岳父世代+1（妻子那一代）')
+  ok(Number(dec.find(x => x.id === 4).generation) === 3, '其子女显示世代顺着下移（至少比入赘者深 1 代）')
+  ok(Number(dec.find(x => x.id === 5).generation) === 4, '孙辈显示世代继续顺移')
+  ok(orig[2].generation === 1 && orig[3].generation === 2, '原始成员对象/库中 generation 不被改动（只改显示副本）')
+  ok(dec[2] !== orig[2], '被挂岳父的成员返回副本（不污染原对象）')
+
+  // 无子女/无法推断妻 → 原样（不挂）
+  const noKid = base().filter(x => x.id !== 4 && x.id !== 5)
+  const dnoKid = decorateRuzhuiHang(noKid)
+  ok(!dnoKid.find(x => x.id === 3)._ruzhui_father_id, '没有子女无法推断妻 → 不挂岳父（保持现状）')
+
+  // 妻的 father_id 不在本谱 → 原样
+  const noFather = base().map(x => x.id === 2 ? { ...x, father_id: 0 } : x)
+  ok(!decorateRuzhuiHang(noFather).find(x => x.id === 3)._ruzhui_father_id, '岳父不在本谱 → 不挂岳父（保持现状）')
+
+  // 已有本谱生父 → 不搬走
+  const hasFather = base().concat([{ id: 9, name: '王父', gender: 1, generation: 1, record_type: '内纪' }])
+    .map(x => x.id === 3 ? { ...x, father_id: 9 } : x)
+  ok(!decorateRuzhuiHang(hasFather).find(x => x.id === 3)._ruzhui_father_id, '入赘者已有本谱生父 → 维持原挂法')
+
+  // 已被过继（有可见嗣父）→ 不重挂
+  const adopted = base().concat([{ id: 9, name: '王父', gender: 1, generation: 1, record_type: '内纪' }])
+    .map(x => x.id === 3 ? { ...x, adopt_father_id: 9, adoptions: [{ father_id: 9, kind: '嗣父' }] } : x)
+  ok(!decorateRuzhuiHang(adopted).find(x => x.id === 3)._ruzhui_father_id, '入赘者已有可见嗣父/养父 → 不重挂')
+
+  // 老数据（无入赘）返回对象同一引用、世代不变
+  const old = [
+    { id: 1, name: '李甲', gender: 1, generation: 1, record_type: '内纪', clan_type: '本生' },
+    { id: 2, name: '李乙', gender: 1, generation: 2, father_id: 1, record_type: '内纪', clan_type: '本生' }
+  ]
+  const decOld = decorateRuzhuiHang(old)
+  ok(decOld.length === 2 && decOld[0] === old[0] && decOld[1] === old[1], '无入赘老数据：原样返回（对象引用都不变）')
 }
 
 if (failed) { console.error(`\n❌ ${failed} 项失败`); process.exit(1) }

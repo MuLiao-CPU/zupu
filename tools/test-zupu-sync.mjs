@@ -3,6 +3,7 @@
 import fs from 'node:fs'
 import { rankNum, compareSiblings } from '../frontend/src/utils/rank.js'
 import { adoptMarksOf, adoptRowsAll, adoptRowColor, adoptRowLabel, adoptDisplayRow, isJiantiao, adoptHangSlots, adoptHangTarget } from '../frontend/src/utils/adoptInfo.js'
+import { daughterSpouseLabel } from '../frontend/src/utils/sonInLaw.js'
 
 // 直接从 TestZupuView.vue 的 <script setup> 里抠出脚本（不依赖 /tmp 中间文件）
 const vueSrc = fs.readFileSync(new URL('../frontend/src/views/TestZupuView.vue', import.meta.url), 'utf8')
@@ -18,6 +19,7 @@ script = script
   .replace(/import \{ lineageParentId \} from '\.\.\/utils\/lineage'/, '')
   .replace(/import \{ rankNum, compareSiblings \} from '\.\.\/utils\/rank'/, '')
   .replace(/import \{[^}]*\} from '\.\.\/utils\/adoptInfo'/, '')
+  .replace(/import \{ daughterSpouseLabel \} from '\.\.\/utils\/sonInLaw'/, '')
 
 // 记录 api 调用
 const calls = []
@@ -120,11 +122,11 @@ return { doSync, planTree, buildTree, memberToNode, rankNum, byRankThenId, syncT
 const runner = new Function(
   'api', 'ref', 'computed', 'onMounted', 'onBeforeUnmount', 'ElMessage', 'ElMessageBox', 'canEdit',
   'findUnassignedDescendants', 'localStorage', 'safeGeneration', 'lineageParentId', 'rankNum', 'compareSiblings',
-  'adoptMarksOf', 'adoptRowsAll', 'adoptRowColor', 'adoptRowLabel', 'adoptDisplayRow', 'isJiantiao', 'adoptHangSlots', 'adoptHangTarget',
+  'adoptMarksOf', 'adoptRowsAll', 'adoptRowColor', 'adoptRowLabel', 'adoptDisplayRow', 'isJiantiao', 'adoptHangSlots', 'adoptHangTarget', 'daughterSpouseLabel',
   script + tail
 )
 
-const ctx = runner(api, ref, computed, onMounted, onBeforeUnmount, ElMessage, ElMessageBox, canEdit, findUnassignedDescendants, localStorage, safeGeneration, lineageParentId, rankNum, compareSiblings, adoptMarksOf, adoptRowsAll, adoptRowColor, adoptRowLabel, adoptDisplayRow, isJiantiao, adoptHangSlots, adoptHangTarget)
+const ctx = runner(api, ref, computed, onMounted, onBeforeUnmount, ElMessage, ElMessageBox, canEdit, findUnassignedDescendants, localStorage, safeGeneration, lineageParentId, rankNum, compareSiblings, adoptMarksOf, adoptRowsAll, adoptRowColor, adoptRowLabel, adoptDisplayRow, isJiantiao, adoptHangSlots, adoptHangTarget, daughterSpouseLabel)
 
 // ────────────────────────────────────────────────────────────
 function mkMember(o) {

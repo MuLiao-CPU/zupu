@@ -644,7 +644,7 @@ func (h *MemberIOHandler) Template(c *gin.Context) {
 		{"出生历法", "填「公历」或「农历」，留空默认公历。"},
 		{"生父ID / 生父姓名", "二选一：ID 最准确；用姓名时按「姓名 + 生父之父姓名」区分同名。"},
 		{"生母ID / 生母姓名", "可填女性成员；若填的是生父的配偶（不在成员表中），会自动关联为生母（配偶）。"},
-		{"配偶 / 配偶类型", "配偶姓名多个用「、」分隔；类型可填 正配/继配/侧室，留空默认正配。"},
+		{"配偶 / 配偶类型", "配偶姓名多个用「、」分隔；类型可填 正配/继配/侧室。类型列留空 = 全部按正配导入；类型也可用「、」逐个对应（如 正配、继配）；只填一个类型 = 全部套用该类型；类型项数与配偶数对不上会警告并回退默认正配（不阻断导入）。导入不会因多个正配触发「配偶关系异常」。"},
 		{"无嗣 / 失联", "填「是」或「否」。"},
 		{"归属", "兼容旧写法：兼祧子女归「生父（本房）」或「嗣父」；留空 = 不设置（更新时保留原值）。"},
 		{"归属房ID", "兼祧子女按房归属：填该子女父亲那条 member_adoptions.id（导出时会带上）；0/留空 = 本房；更新时留空保留原值。跨库导入请填目标库的关系 id，或留空改用「归属」兼容映射。"},
@@ -728,7 +728,11 @@ type importRow struct {
 	SpouseTypes []string
 	SpouseType  string
 	SpouseAdd   int
-	Changes     []string
+	// 配偶类型解析结果（预览/结果摘要用）：Mode = default/mapped/single/mismatch/inline
+	SpouseMode    string
+	SpouseSummary string
+	SpouseWarn    string
+	Changes       []string
 
 	Member *Member
 }
@@ -736,6 +740,12 @@ type importRow struct {
 func (r *importRow) fail(reason string) {
 	r.Reasons = append(r.Reasons, reason)
 	r.Action = "error"
+}
+
+type importSpouseRow struct {
+	RowNo   int    `json:"row_no"`
+	Name    string `json:"name"`
+	Summary string `json:"summary"`
 }
 
 type importAnalysis struct {
@@ -749,6 +759,12 @@ type importAnalysis struct {
 	Update    int
 	Skip      int
 	SpouseAdd int
+
+	// 配偶类型解析摘要（表级）：SpouseSummary 给预览/结果展示，SpouseMismatchRows 给 warnings 提示
+	SpouseSummary      string
+	SpouseModeCounts   map[string]int
+	SpouseMismatchRows []int
+	SpouseRows         []importSpouseRow
 
 	// 复姓：CompoundCandidates 供前端一次弹框；CompoundMode = apply/ignore/空（未选择）
 	CompoundCandidates []compoundCandidate
@@ -774,6 +790,7 @@ type importRowView struct {
 	Warnings          []string `json:"warnings,omitempty"`
 	Changes           []string `json:"changes,omitempty"`
 	SpouseAdd         int      `json:"spouse_add"`
+	SpouseSummary     string   `json:"spouse_summary,omitempty"`
 }
 
 func (r *importRow) view() importRowView {
@@ -808,6 +825,7 @@ func (r *importRow) view() importRowView {
 		}(),
 		Father: father, Mother: mother,
 		Reasons: r.Reasons, Warnings: r.Warns, Changes: r.Changes, SpouseAdd: r.SpouseAdd,
+		SpouseSummary: r.SpouseSummary,
 	}
 }
 
@@ -851,8 +869,10 @@ func (h *MemberIOHandler) Preview(c *gin.Context) {
 			"total": a.Total, "valid": a.Valid, "invalid": a.Invalid,
 			"create": a.Create, "update": a.Update, "skip": a.Skip, "spouse_add": a.SpouseAdd,
 		},
-		"rows":     views,
-		"warnings": a.Warnings(),
+		"rows":           views,
+		"warnings":       a.Warnings(),
+		"spouse_summary": a.SpouseSummary,
+		"spouse_rows":    a.SpouseRows,
 	})
 }
 
@@ -879,7 +899,10 @@ func (h *MemberIOHandler) Import(c *gin.Context) {
 			"mode":  mode, "file_type": fileType,
 			"stats": gin.H{"total": a.Total, "valid": 0, "invalid": a.Invalid,
 				"create": 0, "update": 0, "skip": 0},
-			"failures": failureViews(a.Rows, nil),
+			"failures":       failureViews(a.Rows, nil),
+			"spouse_summary": a.SpouseSummary,
+			"spouse_rows":    a.SpouseRows,
+			"warnings":       a.Warnings(),
 		})
 		return
 	}
@@ -894,8 +917,11 @@ func (h *MemberIOHandler) Import(c *gin.Context) {
 			"file_type":   fileType,
 			"rolled_back": mode == "abort",
 			"created":     res.Created, "updated": res.Updated, "skipped": res.Skipped,
-			"spouse_add": res.SpouseAdd,
-			"failures":   failureViews(a.Rows, res.ApplyFailures),
+			"spouse_add":     res.SpouseAdd,
+			"failures":       failureViews(a.Rows, res.ApplyFailures),
+			"spouse_summary": a.SpouseSummary,
+			"spouse_rows":    a.SpouseRows,
+			"warnings":       a.Warnings(),
 			"stats": gin.H{"total": a.Total, "valid": a.Valid, "invalid": a.Invalid,
 				"create": a.Create, "update": a.Update, "skip": a.Skip},
 		})
@@ -907,7 +933,10 @@ func (h *MemberIOHandler) Import(c *gin.Context) {
 		"spouse_add": res.SpouseAdd, "invalid": a.Invalid,
 		"compound_mode": a.CompoundMode, "compound_applied": a.CompoundApplied,
 		"created_ids": res.CreatedIDs, "updated_ids": res.UpdatedIDs,
-		"failures": failureViews(a.Rows, res.ApplyFailures),
+		"failures":       failureViews(a.Rows, res.ApplyFailures),
+		"spouse_summary": a.SpouseSummary,
+		"spouse_rows":    a.SpouseRows,
+		"warnings":       a.Warnings(),
 		"stats": gin.H{"total": a.Total, "valid": a.Valid, "invalid": a.Invalid,
 			"create": a.Create, "update": a.Update, "skip": a.Skip},
 	})
@@ -994,6 +1023,9 @@ func (a *importAnalysis) Warnings() []string {
 	}
 	if a.CompoundApplied > 0 {
 		w = append(w, "复姓：已按「复姓处理」拆分 "+formatCompoundCandidates(a.CompoundCandidates))
+	}
+	if msg := a.spouseMismatchWarning(); msg != "" {
+		w = append(w, msg)
 	}
 	return w
 }
@@ -1356,7 +1388,73 @@ func (h *MemberIOHandler) analyzeTable(table [][]string, c *gin.Context) (*impor
 			}
 		}
 	}
+	a.summarizeSpouseParsing()
 	return a, nil
+}
+
+// summarizeSpouseParsing 汇总整表的配偶类型解析方式，供预览/结果摘要与表级警告使用。
+func (a *importAnalysis) summarizeSpouseParsing() {
+	counts := map[string]int{}
+	totalRows := 0
+	var mismatchRows []int
+	var spouseRows []importSpouseRow
+	for _, r := range a.Rows {
+		if r.Action == "error" || r.SpouseMode == "" {
+			continue
+		}
+		totalRows++
+		counts[r.SpouseMode]++
+		if len(spouseRows) < 500 {
+			spouseRows = append(spouseRows, importSpouseRow{RowNo: r.RowNo, Name: r.Name, Summary: r.SpouseSummary})
+		}
+		if r.SpouseMode == "mismatch" {
+			mismatchRows = append(mismatchRows, r.RowNo)
+		}
+	}
+	a.SpouseModeCounts = counts
+	a.SpouseMismatchRows = mismatchRows
+	a.SpouseRows = spouseRows
+	if totalRows == 0 {
+		a.SpouseSummary = ""
+		return
+	}
+	parts := []string{}
+	if counts["default"] > 0 {
+		parts = append(parts, fmt.Sprintf("类型列留空、全部按正配 %d 行", counts["default"]))
+	}
+	if counts["mapped"] > 0 {
+		parts = append(parts, fmt.Sprintf("类型与位次逐位对应 %d 行", counts["mapped"]))
+	}
+	if counts["single"] > 0 {
+		parts = append(parts, fmt.Sprintf("只填一个类型、全部套用 %d 行", counts["single"]))
+	}
+	if counts["inline"] > 0 {
+		parts = append(parts, fmt.Sprintf("姓名后括注类型 %d 行", counts["inline"]))
+	}
+	if counts["mismatch"] > 0 {
+		parts = append(parts, fmt.Sprintf("类型数量不一致、已回退正配 %d 行", counts["mismatch"]))
+	}
+	a.SpouseSummary = fmt.Sprintf("配偶类型解析：共 %d 行含配偶 —— %s。", totalRows, strings.Join(parts, "；"))
+}
+
+// spouseMismatchWarning 表级警告（数量对不上时提示回退默认，不阻断导入）
+func (a *importAnalysis) spouseMismatchWarning() string {
+	if len(a.SpouseMismatchRows) == 0 {
+		return ""
+	}
+	rows := a.SpouseMismatchRows
+	shown := rows
+	more := ""
+	if len(shown) > 10 {
+		shown = shown[:10]
+		more = fmt.Sprintf(" 等 %d 行", len(rows))
+	}
+	nums := make([]string, 0, len(shown))
+	for _, n := range shown {
+		nums = append(nums, strconv.Itoa(n))
+	}
+	return fmt.Sprintf("有 %d 行配偶类型项数与配偶数不一致（第 %s 行%s），已回退默认「正配」导入（不影响/不阻断导入）",
+		len(rows), strings.Join(nums, "、"), more)
 }
 
 // mapImportColumns 表头 → 字段映射
@@ -2086,8 +2184,13 @@ func (h *MemberIOHandler) prepareCreate(r *importRow) error {
 		m.DeathEra = v
 	}
 
-	// 配偶
-	r.SpouseNames, r.SpouseTypes = parseSpouseRefs(r.Raw["spouse_name"], r.Raw["spouse_type"])
+	// 配偶（类型留空全部正配；类型可逐个对应）
+	sp := parseSpouseRefsEx(r.Raw["spouse_name"], r.Raw["spouse_type"])
+	r.SpouseNames, r.SpouseTypes = sp.Names, sp.Types
+	r.SpouseMode, r.SpouseSummary, r.SpouseWarn = sp.Mode, sp.Summary, sp.Warn
+	if sp.Warn != "" {
+		r.Warns = append(r.Warns, sp.Warn)
+	}
 	r.SpouseAdd = len(r.SpouseNames)
 	r.Member = m
 	return nil
@@ -2381,15 +2484,19 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 		old.DeathEra = v
 	}
 
-	// 配偶：只新增缺失的
+	// 配偶：只新增缺失的（类型留空全部正配；类型可逐个对应）
 	if v := r.Raw["spouse_name"]; v != "" {
-		names, types := parseSpouseRefs(v, r.Raw["spouse_type"])
-		for i, p := range names {
+		sp := parseSpouseRefsEx(v, r.Raw["spouse_type"])
+		r.SpouseMode, r.SpouseSummary, r.SpouseWarn = sp.Mode, sp.Summary, sp.Warn
+		if sp.Warn != "" {
+			r.Warns = append(r.Warns, sp.Warn)
+		}
+		for i, p := range sp.Names {
 			if h.spouseIDOf(r.MemberID, p) == 0 {
 				r.SpouseNames = append(r.SpouseNames, p)
 				t := "正配"
-				if i < len(types) && types[i] != "" {
-					t = types[i]
+				if i < len(sp.Types) && sp.Types[i] != "" {
+					t = sp.Types[i]
 				}
 				r.SpouseTypes = append(r.SpouseTypes, t)
 				changes = append(changes, "配偶+"+p)
@@ -2710,14 +2817,46 @@ func splitSpouseTypeSuffix(p string) (name, typ string) {
 	return p, ""
 }
 
-// parseSpouseRefs 解析配偶姓名 + 配偶类型两列。
-// 支持：多个配偶用 、，,;；| 分隔；姓名后带（正配）类型；类型列与姓名一一对应或只给一个。
+// spouseParseResult 配偶两列解析结果（名称、最终类型、解析方式与给前端看的摘要）
+type spouseParseResult struct {
+	Names   []string
+	Types   []string
+	Mode    string // default=类型留空全部正配 / mapped=逐位对应 / single=只填一个套用全部 / mismatch=数量不一致回退默认 / inline=姓名后括注 / ''
+	Summary string // 预览/结果摘要：配偶类型怎么解析的
+	Warn    string // 数量对不上时的警告（不阻断导入）
+}
+
+// parseSpouseRefs 兼容旧调用：只要姓名与最终类型。
 func parseSpouseRefs(namesRaw, typesRaw string) (names, types []string) {
+	r := parseSpouseRefsEx(namesRaw, typesRaw)
+	return r.Names, r.Types
+}
+
+// parseSpouseRefsEx 解析配偶姓名 + 配偶类型两列（2026-12-27 Issue #4）：
+//   - 多个配偶用 、，,;；| 分隔；姓名后带（正配）类型优先；
+//   - 配偶类型列留空 → **全部按「正配」**（不再默认第二任以后为继配）；
+//   - 类型列项数 == 配偶数 → 逐个对应（如「正配、继配」）；
+//   - 类型列只填 1 个 → 全部用该类型；
+//   - 数量对不上 → 给出警告并回退默认「正配」（不阻断导入）。
+func parseSpouseRefsEx(namesRaw, typesRaw string) spouseParseResult {
 	parts := splitImportList(namesRaw)
 	if len(parts) == 0 {
-		return nil, nil
+		return spouseParseResult{}
 	}
 	typeList := splitImportList(typesRaw)
+	mismatch := false
+	switch {
+	case len(typeList) == 0:
+		// 类型列留空：全部默认正配（是否带姓名后括注在下面统计）
+	case len(typeList) == len(parts):
+		// 逐位对应
+	case len(typeList) == 1 && len(parts) > 1:
+		// 只写一个：全部套用
+	default:
+		mismatch = true
+	}
+	res := spouseParseResult{}
+	inlineCount := 0
 	seen := map[string]bool{}
 	for i, part := range parts {
 		name, inlineType := splitSpouseTypeSuffix(part)
@@ -2726,20 +2865,57 @@ func parseSpouseRefs(namesRaw, typesRaw string) (names, types []string) {
 		}
 		seen[name] = true
 		typ := inlineType
+		if typ != "" {
+			inlineCount++
+		}
 		if typ == "" {
-			if len(typeList) == len(parts) && i < len(typeList) {
+			switch {
+			case mismatch:
+				// 数量对不上：回退默认
+				typ = "正配"
+			case len(typeList) == 0:
+				typ = "正配"
+			case len(typeList) == len(parts) && i < len(typeList):
 				typ = typeList[i]
-			} else if len(typeList) == 1 {
+			case len(typeList) == 1:
 				typ = typeList[0]
+			default:
+				typ = "正配"
 			}
 		}
 		if typ == "" {
 			typ = "正配"
 		}
-		names = append(names, name)
-		types = append(types, typ)
+		res.Names = append(res.Names, name)
+		res.Types = append(res.Types, typ)
 	}
-	return names, types
+	if len(res.Names) == 0 {
+		return res
+	}
+	joined := strings.Join(res.Types, "、")
+	switch {
+	case mismatch:
+		res.Mode = "mismatch"
+		res.Summary = fmt.Sprintf("配偶 %d 位：类型列 %d 项与配偶数不一致 → 已回退默认「正配」（%s）", len(res.Names), len(typeList), joined)
+		res.Warn = fmt.Sprintf("配偶类型填了 %d 项，与配偶 %d 位数量不一致，已回退为默认「正配」导入（不阻断）", len(typeList), len(res.Names))
+	case len(typeList) == 0 && inlineCount == 0:
+		res.Mode = "default"
+		res.Summary = fmt.Sprintf("配偶 %d 位：类型列留空 → 全部按默认「正配」（%s）", len(res.Names), joined)
+	case len(typeList) == 0:
+		res.Mode = "inline"
+		res.Summary = fmt.Sprintf("配偶 %d 位：姓名后括注类型优先，其余按默认「正配」（%s）", len(res.Names), joined)
+	case len(typeList) == 1 && len(parts) > 1:
+		res.Mode = "single"
+		res.Summary = fmt.Sprintf("配偶 %d 位：类型只填 1 个「%s」→ 全部套用该类型（%s）", len(res.Names), typeList[0], joined)
+	default:
+		res.Mode = "mapped"
+		extra := ""
+		if inlineCount > 0 {
+			extra = "，姓名后括注优先"
+		}
+		res.Summary = fmt.Sprintf("配偶 %d 位：类型与位次一一对应%s（%s）", len(res.Names), extra, joined)
+	}
+	return res
 }
 
 func recordVersionTx(tx *sql.Tx, entityType string, entityID int64, snapshot interface{}, changedBy int, changedByName, note string) error {

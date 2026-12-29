@@ -186,11 +186,12 @@ func multipartPost(t *testing.T, h gin.HandlerFunc, path, csvText string, form m
 type previewResp struct {
 	OK   bool `json:"ok"`
 	Rows []struct {
-		Name     string   `json:"name"`
-		Action   string   `json:"action"`
-		Reasons  []string `json:"reasons"`
-		Warnings []string `json:"warnings"`
-		Changes  []string `json:"changes"`
+		Name          string   `json:"name"`
+		Action        string   `json:"action"`
+		Reasons       []string `json:"reasons"`
+		Warnings      []string `json:"warnings"`
+		Changes       []string `json:"changes"`
+		SpouseSummary string   `json:"spouse_summary"`
 	} `json:"rows"`
 	Stats struct {
 		Total   int `json:"total"`
@@ -199,7 +200,8 @@ type previewResp struct {
 		Create  int `json:"create"`
 		Update  int `json:"update"`
 	} `json:"stats"`
-	Warnings []string `json:"warnings"`
+	Warnings      []string `json:"warnings"`
+	SpouseSummary string   `json:"spouse_summary"`
 }
 
 func previewCSV(t *testing.T, h *MemberIOHandler, csvText string) previewResp {

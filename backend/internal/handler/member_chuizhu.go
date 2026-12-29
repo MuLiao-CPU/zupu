@@ -28,6 +28,8 @@ type ChuiZhuSpouse struct {
 	SortOrder     int    `json:"sort_order"`     // 婚次（第 N 任）
 	BirthDeath    string `json:"birth_death"`    // 生X卒Y
 	Bio           string `json:"bio"`            // 生平条目正文
+	// 女儿配偶的「入赘 / 女婿」标记：""=未标 / 入赘 / 女婿（谱书行传在关系字后括注：配 某（入赘）、赘婿某）
+	SonInLawType string `json:"son_in_law_type"`
 }
 
 // ChuiZhuMember 垂珠体单个成员
@@ -157,6 +159,7 @@ type chuiZhuSpouse struct {
 	bio                               string
 	maritalStatus                     string
 	sortOrder                         int
+	sonInLawType                      string // 女儿配偶：入赘 / 女婿 / ""（仅女性成员的配偶有意义）
 }
 
 // ListChuiZhu 组装苏氏垂珠体（横版，五世一提，世代自上而下，人从右往左）
@@ -229,7 +232,7 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		COALESCE(birth_lunar,''), COALESCE(birth_ganzhi,''), COALESCE(birth_era,''),
 		COALESCE(death_lunar,''), COALESCE(death_ganzhi,''), COALESCE(death_era,''), COALESCE(burial_place,''),
 		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(birth_calendar,'lunar'), COALESCE(death_calendar,'lunar'),
-		COALESCE(marital_status,''), COALESCE(sort_order,0)
+		COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,'')
 		FROM spouses`
 	if bcond != "" {
 		spq += " WHERE member_id IN (SELECT id FROM members WHERE " + bcond + ")"
@@ -246,7 +249,7 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		s := chuiZhuSpouse{}
 		if err := spRows.Scan(&s.id, &mid, &s.surname, &s.givenName, &s.name, &s.typ, &s.birth, &s.death,
 			&s.birthLunar, &s.birthGanzhi, &s.birthEra, &s.deathLunar, &s.deathGanzhi, &s.deathEra, &s.burial,
-			&s.birthHour, &s.deathHour, &s.birthCal, &s.deathCal, &s.maritalStatus, &s.sortOrder); err != nil {
+			&s.birthHour, &s.deathHour, &s.birthCal, &s.deathCal, &s.maritalStatus, &s.sortOrder, &s.sonInLawType); err != nil {
 			continue
 		}
 		if n, ok := byID[mid]; ok {
@@ -806,7 +809,7 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 			ID:            s.id,
 			Name:          chuiZhuSpouseName(s),
 			PersonalName:  chuiZhuSpousePersonalName(s),
-			Rel:           spouseRelLabel(s.typ),
+			Rel:           spouseRelLabelForOwner(s.typ, s.sonInLawType, int(n.gender)),
 			MaritalStatus: normalizeMaritalStatus(s.maritalStatus),
 			MaritalMark:   spouseMaritalMark(effMarital),
 			SortOrder:     s.sortOrder,
@@ -815,7 +818,8 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 					s.death, s.deathLunar, s.deathGanzhi, s.deathEra, s.deathHour, s.deathCal, dateDisplayMode),
 					lifespanFromYears(s.birth, s.death), s.bio),
 				s.burial),
-			Bio: stripBurialClause(s.bio, s.burial),
+			Bio:          stripBurialClause(s.bio, s.burial),
+			SonInLawType: s.sonInLawType,
 		})
 	}
 	return ChuiZhuMember{
@@ -836,7 +840,7 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 			n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.deathHour, n.deathCal, dateDisplayMode),
 			memberLifespanYears(n.lifespan, n.birth, n.death), n.bio),
 		BirthDeathShort:  formatBirthDeathShort(n.birth, n.birthEra, n.death, n.deathEra, n.birthCal, n.deathCal, dateDisplayMode),
-		Spouse:           formatSpouseOld(n.spouses),
+		Spouse:           formatSpouseOld(n.spouses, int(n.gender)),
 		Burial:           formatBurial(n.burial),
 		Children:         formatChildren(len(bioSons)),
 		AdoptChildren:    adoptChildrenLabel,
@@ -896,6 +900,16 @@ func spouseRelLabel(t string) string {
 		return "側室"
 	}
 	return "配"
+}
+
+// 行傳配偶列關係字（按所屬成員性別）：
+//   - 女兒（女性成員）的配偶 → 「入赘」/「女婿」（未標 → 女婿），不寫 正配/繼配/側室；
+//   - 男性配偶 → 沿用 配 / 繼配 / 側室。
+func spouseRelLabelForOwner(typ, sonInLawType string, ownerGender int) string {
+	if ownerGender == 2 {
+		return spouseDisplayType(typ, sonInLawType, ownerGender)
+	}
+	return spouseRelLabel(typ)
 }
 
 // 關係字：長子/次子/三子…
@@ -1242,14 +1256,25 @@ func formatBirthDeath(birth, death string) string {
 	return strings.Join(parts, "")
 }
 
-func formatSpouseOld(spouses []chuiZhuSpouse) string {
+func formatSpouseOld(spouses []chuiZhuSpouse, ownerGender int) string {
 	parts := []string{}
 	for _, s := range spouses {
-		label := spouseRelLabel(s.typ)
+		label := spouseRelLabelForOwner(s.typ, s.sonInLawType, ownerGender)
 		if disp := chuiZhuSpouseName(s); disp != "" {
 			eff, _ := effectiveSpouseMarital(s.maritalStatus, s.death, s.deathLunar, s.deathEra)
+			// 女儿配偶：入赘/女婿 已在关系字里（不重复括注），这里只补婚姻状态括注；
+			// 男性配偶：保留旧口径（老数据无标记时与改前逐字一致）
+			tags := []string{}
+			if ownerGender != 2 {
+				if t := normalizeSonInLawType(s.sonInLawType); t != "" {
+					tags = append(tags, t)
+				}
+			}
 			if mark := spouseMaritalMark(eff); mark != "" {
-				disp += "（" + mark + "）"
+				tags = append(tags, mark)
+			}
+			if len(tags) > 0 {
+				disp += "（" + strings.Join(tags, "·") + "）"
 			}
 			parts = append(parts, label+disp)
 		}

@@ -575,6 +575,7 @@ import { lostContactText } from '../utils/memberFlags'
 import { displayBirthRaw, displayDeathRaw } from '../utils/dateFormat'
 import { relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark, spouseStatusLabel, spouseOrderNo } from '../utils/spouseStatus'
+import { spouseMaritalSuffix } from '../utils/sonInLaw'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import ShrinePage from '../components/book/ShrinePage.vue'
 import GravePage from '../components/book/GravePage.vue'
@@ -1162,7 +1163,9 @@ const DETAIL_PER_COL = 8    // 字号保持 24px，一列 8 字（行高 0.95、
 function splitCol(text) {
   return sliceVerticalText(text, DETAIL_PER_COL)
 }
-// 圖上配偶列文案：關 = 後端既有「配王氏」；開 = 「配王秀兰」（關係字沿用配/繼配/側室）。
+// 圖上配偶列文案：關 = 後端既有「配王氏 / 女婿王氏」；開 = 「配王秀兰」。
+// 關係字由後端下發：女性成員（女兒）的配偶是 入赘/女婿（未標=女婿），男性配偶沿用配/繼配/側室；
+// 括注只補婚姻狀態（入赘/女婿 已在關係字裡，不重複）。
 // 用後端同時下發的 personal_name，切換開關時不必重新請求接口，直接重排即可。
 function spouseBookText(m) {
   if (!spouseShowName.value) return m.spouse
@@ -1171,7 +1174,7 @@ function spouseBookText(m) {
   return sps.map((s) => {
     const n = s.personal_name || s.name || ''
     const mark = spouseMaritalMark(s)
-    return n ? (s.rel || '配') + n + (mark ? '（' + mark + '）' : '') : ''
+    return n ? (s.rel || '配') + n + spouseMaritalSuffix(s, mark) : ''
   }).join('')
 }
 function fields(m) {
@@ -1630,7 +1633,9 @@ const bioCols = computed(() => {
       ;(m.spouses || []).forEach((s, i) => {
         const spName = spouseShowName.value ? (s.personal_name || s.name) : s.name
         const spMark = spouseMaritalMark(s)
-        out.push({ key: 's' + m.id + '_' + i, id: 0, gen: 0, rel: (s.rel || '配') + (spMark ? '（' + spMark + '）' : ''), name: spName, text: spouseText(s), foot: '', spouse: true, maritalLabel: spouseStatusLabel(s), orderNo: spouseOrderNo(s, i) })
+        // 关系字由后端按所属成员性别给：女儿配偶 = 入赘/女婿（未标=女婿）；男性配偶 = 配/繼配/側室；
+        // 这里只补婚姻状态括注（入赘/女婿 不重复括注）
+        out.push({ key: 's' + m.id + '_' + i, id: 0, gen: 0, rel: (s.rel || '配') + spouseMaritalSuffix(s, spMark), name: spName, text: spouseText(s), foot: '', spouse: true, maritalLabel: spouseStatusLabel(s), orderNo: spouseOrderNo(s, i) })
       })
       const ct = childText(m)
       if (ct) out.push({ key: 'c' + m.id, id: 0, gen: 0, rel: '', name: '', text: ct, foot: '' })

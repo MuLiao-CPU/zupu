@@ -40,6 +40,7 @@
           <li>日期统一写 <b>YYYY-MM-DD</b>（只知年份可写 YYYY）；农历日期写在「出生/去世日期(农历)」列，原样保留。</li>
           <li>父母/配偶匹配：优先用 <b>ID</b>；用姓名时按「<b>姓名 + 生父之父姓名</b>」区分同名；父母可先在本文件里新增，系统会按世代自动先插入父辈。</li>
           <li>更新语义：按 ID 或「姓名 + 生父姓名」匹配到已有成员 → 更新；<b>空单元格保持库中原值</b>，只有填了值才覆盖。</li>
+          <li>配偶：多个配偶用「、」分隔；<b>配偶类型留空 → 全部按「正配」导入</b>；类型也可用「、」逐个对应（如「正配、继配」），只填一个类型 → 全部套用；类型项数与配偶数对不上会警告并回退默认「正配」（不阻断导入）。导入不会因为有多个正配而触发「配偶关系异常」。</li>
           <li>只导入通过校验的行；失败行逐行给出原因，可下载失败清单 CSV 修改后再导。</li>
         </ul>
       </el-alert>
@@ -90,6 +91,15 @@
         class="io-alert"
       />
 
+      <el-alert
+        v-if="preview && preview.spouse_summary"
+        :title="preview.spouse_summary"
+        type="info"
+        :closable="false"
+        show-icon
+        class="io-alert spouse-summary-alert"
+      />
+
       <div class="preview-toolbar">
         <el-radio-group v-model="rowFilter" size="small">
           <el-radio-button value="all">全部</el-radio-button>
@@ -129,6 +139,12 @@
         </el-table-column>
         <el-table-column prop="father" label="生父" width="130" show-overflow-tooltip>
           <template #default="{ row }">{{ row.father || '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="spouse_summary" label="配偶类型解析" min-width="190" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span v-if="row.spouse_summary" class="spouse-text">{{ row.spouse_summary }}</span>
+            <span v-else class="muted">—</span>
+          </template>
         </el-table-column>
         <el-table-column label="原因 / 将更新字段" min-width="260">
           <template #default="{ row }">
@@ -209,6 +225,35 @@
         :closable="false"
         show-icon
       />
+
+      <el-alert
+        v-if="result.spouse_summary"
+        :title="result.spouse_summary"
+        type="info"
+        :closable="false"
+        show-icon
+        class="io-alert spouse-summary-alert"
+      />
+      <el-alert
+        v-for="(w, i) in (result.warnings) || []"
+        :key="'rw' + i"
+        :title="w"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="io-alert"
+      />
+
+      <div v-if="result.spouse_rows && result.spouse_rows.length" class="spouse-detail">
+        <div class="spouse-detail-title">配偶类型解析明细（{{ result.spouse_rows.length }} 行）</div>
+        <el-table :data="result.spouse_rows" border size="small" max-height="180" class="spouse-detail-table">
+          <el-table-column prop="row_no" label="行号" width="60" />
+          <el-table-column prop="name" label="姓名" width="130" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.name || '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="summary" label="解析结果" min-width="320" show-overflow-tooltip />
+        </el-table>
+      </div>
 
       <div v-if="result.failures && result.failures.length" class="result-fail">
         <div class="result-fail-head">
@@ -470,6 +515,9 @@ async function runImport(overwriteRows) {
         updated: d.updated || 0,
         skipped: d.skipped || 0,
         spouse_add: d.spouse_add || 0,
+        spouse_summary: d.spouse_summary || '',
+        spouse_rows: d.spouse_rows || [],
+        warnings: d.warnings || [],
         failures: d.failures || []
       }
       step.value = 2
@@ -546,6 +594,10 @@ function finish() {
 .reason-text { color: #c62828; font-size: 12px; }
 .change-text { color: #1565c0; font-size: 12px; }
 .warn-text { color: #b26a00; font-size: 12px; }
+.spouse-text { color: #7a5a2e; font-size: 12px; }
+.spouse-summary-alert { white-space: pre-wrap; }
+.spouse-detail { margin-top: 10px; }
+.spouse-detail-title { font-size: 13px; color: #606266; margin-bottom: 4px; }
 .ok-text { color: #2e7d32; font-size: 12px; }
 .muted { color: #999; font-size: 12px; }
 .io-collapse { margin-top: 8px; }

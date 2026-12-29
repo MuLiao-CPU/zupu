@@ -127,6 +127,12 @@ export function parseSpouseSortOrder(raw, max = 0, opts = {}) {
     return { ok: false, value: 0, message: `婚次必须在 1~${max} 之间` }
   }
   if (opts && opts.keep) return { ok: true, value: n, message: '' }
+  // 女儿（女性成员）的配偶只显示「入赘/女婿」、不显示名分，婚次就是 1..N（第 1、2…任）；
+  // 这里跳过名分区块校验与提示，避免界面再冒出「正配/继配/侧室」字样。
+  if (opts && opts.femaleOwner) {
+    if (max > 0 && n > max) return { ok: false, value: 0, message: `婚次必须在 1~${max} 之间` }
+    return { ok: true, value: n, message: '' }
+  }
   const { list = null, type = '', excludeId = 0 } = opts || {}
   if (list && list.length) {
     const r = spouseOrderRange(list, type, excludeId)

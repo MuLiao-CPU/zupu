@@ -26,35 +26,38 @@ type Spouse struct {
 	MaritalMark      string `json:"marital_mark"`      // 显示括注：卒/离/改适/未详
 	MaritalAuto      bool   `json:"marital_auto"`      // 是否自动推断（未填+有卒年）
 	SortOrder        int    `json:"sort_order"`        // 婚次（第 N 任，1 起）
-	Family           string `json:"family"`
-	BirthCalendar    string `json:"birth_calendar"` // "solar" or "lunar"：录入/显示口径
-	BirthHour        string `json:"birth_hour"`     // 时辰：子/丑/…/亥（空=不详）
-	DeathHour        string `json:"death_hour"`
-	DeathCalendar    string `json:"death_calendar"`
-	BirthGregorian   string `json:"birth_gregorian"`
-	BirthLunar       string `json:"birth_lunar"`
-	BirthGanzhi      string `json:"birth_ganzhi"`
-	BirthEra         string `json:"birth_era"`
-	DeathGregorian   string `json:"death_gregorian"`
-	DeathLunar       string `json:"death_lunar"`
-	DeathGanzhi      string `json:"death_ganzhi"`
-	DeathEra         string `json:"death_era"`
-	Zi               string `json:"zi"`
-	Hao              string `json:"hao"`
-	NativePlace      string `json:"native_place"`
-	CurrentPlace     string `json:"current_place"`
-	BurialPlace      string `json:"burial_place"`
-	Zodiac           string `json:"zodiac"` // 生肖（按生年，农历精确）
-	Occupation       string `json:"occupation"`
-	Education        string `json:"education"`
-	Biography        string `json:"biography"`
-	Remark           string `json:"remark"`
-	Portrait         string `json:"portrait"`
-	Phone            string `json:"phone"`
-	DNAHaploid       string `json:"dna_haploid"`
-	DNADiploid       string `json:"dna_diploid"`
-	DNAMito          string `json:"dna_mito"`
-	HasBio           bool   `json:"has_bio"` // 是否有名人传记
+	// 女儿配偶的「入赘 / 女婿」标记：""=未标（老数据）/ 入赘（招婿）/ 女婿（非入赘）。
+	// 仅「所属成员是女性（女儿）」时有值；男性（儿子）的配偶恒为空。
+	SonInLawType   string `json:"son_in_law_type"`
+	Family         string `json:"family"`
+	BirthCalendar  string `json:"birth_calendar"` // "solar" or "lunar"：录入/显示口径
+	BirthHour      string `json:"birth_hour"`     // 时辰：子/丑/…/亥（空=不详）
+	DeathHour      string `json:"death_hour"`
+	DeathCalendar  string `json:"death_calendar"`
+	BirthGregorian string `json:"birth_gregorian"`
+	BirthLunar     string `json:"birth_lunar"`
+	BirthGanzhi    string `json:"birth_ganzhi"`
+	BirthEra       string `json:"birth_era"`
+	DeathGregorian string `json:"death_gregorian"`
+	DeathLunar     string `json:"death_lunar"`
+	DeathGanzhi    string `json:"death_ganzhi"`
+	DeathEra       string `json:"death_era"`
+	Zi             string `json:"zi"`
+	Hao            string `json:"hao"`
+	NativePlace    string `json:"native_place"`
+	CurrentPlace   string `json:"current_place"`
+	BurialPlace    string `json:"burial_place"`
+	Zodiac         string `json:"zodiac"` // 生肖（按生年，农历精确）
+	Occupation     string `json:"occupation"`
+	Education      string `json:"education"`
+	Biography      string `json:"biography"`
+	Remark         string `json:"remark"`
+	Portrait       string `json:"portrait"`
+	Phone          string `json:"phone"`
+	DNAHaploid     string `json:"dna_haploid"`
+	DNADiploid     string `json:"dna_diploid"`
+	DNAMito        string `json:"dna_mito"`
+	HasBio         bool   `json:"has_bio"` // 是否有名人传记
 }
 
 // SpouseHandler 配偶处理器
@@ -76,7 +79,7 @@ func scanSpouses(rows *sql.Rows, encKey, role string) ([]Spouse, error) {
 			&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait,
 			&s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
 			&s.Zi, &s.Hao, &s.NativePlace, &s.CurrentPlace, &s.BurialPlace,
-			&s.MaritalStatus, &s.SortOrder); err != nil {
+			&s.MaritalStatus, &s.SortOrder, &s.SonInLawType); err != nil {
 			return nil, err
 		}
 		s.Zodiac = zodiacOf(s.BirthGregorian, s.BirthLunar)
@@ -95,7 +98,7 @@ func (h *SpouseHandler) ListByMember(c *gin.Context) {
 	rows, err := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
 		death_gregorian, death_lunar, death_ganzhi, death_era,
-		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,''), COALESCE(marital_status,''), COALESCE(sort_order,0)
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,'')
 		FROM spouses WHERE member_id = ?`+spouseOrderClause, memberID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -115,7 +118,7 @@ func (h *SpouseHandler) GetAll(c *gin.Context) {
 	rows, err := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
 		death_gregorian, death_lunar, death_ganzhi, death_era,
-		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,''), COALESCE(marital_status,''), COALESCE(sort_order,0)
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,'')
 		FROM spouses ORDER BY id`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -136,7 +139,7 @@ func (h *SpouseHandler) Get(c *gin.Context) {
 	row := h.DB.QueryRow(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
 		death_gregorian, death_lunar, death_ganzhi, death_era,
-		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,''), COALESCE(marital_status,''), COALESCE(sort_order,0)
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,'')
 		FROM spouses WHERE id = ?`, id)
 	var s Spouse
 	if err := row.Scan(&s.ID, &s.MemberID, &s.Surname, &s.GivenName, &s.Name, &s.Type, &s.Family,
@@ -145,7 +148,7 @@ func (h *SpouseHandler) Get(c *gin.Context) {
 		&s.BirthHour, &s.DeathHour, &s.DeathCalendar,
 		&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
 		&s.Zi, &s.Hao, &s.NativePlace, &s.CurrentPlace, &s.BurialPlace,
-		&s.MaritalStatus, &s.SortOrder); err != nil {
+		&s.MaritalStatus, &s.SortOrder, &s.SonInLawType); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "未找到该配偶"})
 		return
 	}
@@ -169,6 +172,8 @@ func (h *SpouseHandler) Create(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "无权给其他房支的成员新增配偶"})
 		return
 	}
+	// 女儿（女性成员）的配偶：名分固定为「正配」（界面不显示正配/继配/侧室，仍只存 入赘/女婿）
+	s.Type = spouseTypeForOwner(h.DB, s.MemberID, s.Type)
 	// 婚次校验：只能是正整数（留空/0 = 自动排最后）；超出现有配偶数 + 1 或该名分可占区间给提示
 	if err := validateSpouseSortOrder(h.DB, s.MemberID, 0, s.Type, s.SortOrder); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -194,6 +199,10 @@ func (h *SpouseHandler) applyCreate(s *Spouse, changedBy int, changedByName stri
 	s.Name = s.Surname + s.GivenName
 	// 婚姻状态归一（未填留空；在婚/丧偶/离婚/改嫁/未详）
 	s.MaritalStatus = normalizeMaritalStatus(s.MaritalStatus)
+	// 女儿（女性成员）的配偶：名分固定为「正配」（老数据/草稿可能带 继配，这里兜底归一）
+	s.Type = spouseTypeForOwner(h.DB, s.MemberID, s.Type)
+	// 女儿配偶的「入赘 / 女婿」标记：只有女性成员（女儿）的配偶保留；男性（儿子）的配偶恒为空
+	s.SonInLawType = spouseSonInLawType(h.DB, s.MemberID, s.SonInLawType)
 	// 婚次：请求里带了正整数就按「目标名次」插入；未指定/0 则自动排到本名分类别最后。
 	// apply 层再兜底校验一次（草稿审核 / 内部调用同样受名分优先规则约束）。
 	if err := validateSpouseSortOrder(h.DB, s.MemberID, 0, s.Type, s.SortOrder); err != nil {
@@ -225,18 +234,23 @@ func (h *SpouseHandler) applyCreate(s *Spouse, changedBy int, changedByName stri
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
 		death_gregorian, death_lunar, death_ganzhi, death_era, birth_hour, death_hour, death_calendar,
 		occupation, education, biography, remark, portrait, phone, dna_haploid, dna_diploid, dna_mito,
-		zi, hao, native_place, current_place, burial_place, marital_status, sort_order)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		zi, hao, native_place, current_place, burial_place, marital_status, sort_order, son_in_law_type)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.MemberID, s.Surname, s.GivenName, s.Name, s.Type, s.Family,
 		s.BirthCalendar, s.BirthGregorian, s.BirthLunar, s.BirthGanzhi, s.BirthEra,
 		s.DeathGregorian, s.DeathLunar, s.DeathGanzhi, s.DeathEra,
 		s.BirthHour, s.DeathHour, s.DeathCalendar, s.Occupation, s.Education, s.Biography, s.Remark, s.Portrait, s.Phone, s.DNAHaploid, s.DNADiploid, s.DNAMito,
-		s.Zi, s.Hao, s.NativePlace, s.CurrentPlace, s.BurialPlace, s.MaritalStatus, s.SortOrder)
+		s.Zi, s.Hao, s.NativePlace, s.CurrentPlace, s.BurialPlace, s.MaritalStatus, s.SortOrder, s.SonInLawType)
 	if err != nil {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
 	s.ID = id
+	// 女儿（女性成员）名下配偶 type 一并归一为 正配（仅本次保存所属成员，不做全库迁移），
+	// 这样老数据里遗留的「继配」不会把婚次排序/正配锁定第一位搞乱。
+	if err := normalizeDaughterSpouseTypesTx(tx, s.MemberID); err != nil {
+		return nil, err
+	}
 	// 重排：指定婚次 → 放到第 N 位（其余顺延）；未指定 → 追加最后；最终统一编号 1..N
 	position := requestedOrder
 	if position <= 0 {
@@ -275,6 +289,8 @@ func (h *SpouseHandler) Update(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "无权修改其他房支成员的配偶"})
 		return
 	}
+	// 女儿（女性成员）的配偶：名分固定为「正配」（界面不显示正配/继配/侧室，老数据 继配 保存后归一）
+	s.Type = spouseTypeForOwner(h.DB, mid, s.Type)
 	// 婚次校验：只能是正整数；编辑时上限为现有配偶数 / 原值（留空/0 = 保持原值）；
 	// 继配/侧室不能排到第 1 任，也不能越过正配（要排第一请先把名分改为正配）。
 	if err := validateSpouseSortOrder(h.DB, mid, id, s.Type, s.SortOrder); err != nil {
@@ -315,6 +331,8 @@ func (h *SpouseHandler) applyUpdate(id int64, s *Spouse, changedBy int, changedB
 		memberID = old.MemberID
 		oldType = old.Type
 	}
+	// 女儿（女性成员）的配偶：名分固定为「正配」（草稿审核/内部调用也兜底）
+	s.Type = spouseTypeForOwner(h.DB, memberID, s.Type)
 	// 名分/婚次兜底校验（与入口同口径：第 1 任只能正配，继配/侧室不能越过正配）
 	if err := validateSpouseSortOrder(h.DB, memberID, id, s.Type, s.SortOrder); err != nil {
 		return err
@@ -324,6 +342,8 @@ func (h *SpouseHandler) applyUpdate(id int64, s *Spouse, changedBy int, changedB
 	s.Name = s.Surname + s.GivenName
 	// 婚姻状态归一（未填留空；在婚/丧偶/离婚/改嫁/未详）
 	s.MaritalStatus = normalizeMaritalStatus(s.MaritalStatus)
+	// 女儿配偶的「入赘 / 女婿」标记：只有女性成员（女儿）的配偶保留；男性（儿子）的配偶恒为空
+	s.SonInLawType = spouseSonInLawType(h.DB, memberID, s.SonInLawType)
 	// 婚次：前端未传（<=0）时保留库中原值，避免编辑其他字段把婚次清零；
 	// 传了正整数则按「目标名次」重排（冲突时其余顺延）
 	requestedOrder := s.SortOrder
@@ -361,14 +381,18 @@ func (h *SpouseHandler) applyUpdate(id int64, s *Spouse, changedBy int, changedB
 		death_gregorian=?, death_lunar=?, death_ganzhi=?, death_era=?,
 		birth_hour=?, death_hour=?, death_calendar=?,
 		occupation=?, education=?, biography=?, remark=?, portrait=?, phone=?, dna_haploid=?, dna_diploid=?, dna_mito=?,
-		zi=?, hao=?, native_place=?, current_place=?, burial_place=?, marital_status=?, sort_order=?
+		zi=?, hao=?, native_place=?, current_place=?, burial_place=?, marital_status=?, sort_order=?, son_in_law_type=?
 		WHERE id=?`,
 		s.Surname, s.GivenName, s.Name, s.Type, s.Family,
 		s.BirthCalendar, s.BirthGregorian, s.BirthLunar, s.BirthGanzhi, s.BirthEra,
 		s.DeathGregorian, s.DeathLunar, s.DeathGanzhi, s.DeathEra,
 		s.BirthHour, s.DeathHour, s.DeathCalendar, s.Occupation, s.Education, s.Biography, s.Remark, s.Portrait, s.Phone, s.DNAHaploid, s.DNADiploid, s.DNAMito,
-		s.Zi, s.Hao, s.NativePlace, s.CurrentPlace, s.BurialPlace, s.MaritalStatus, s.SortOrder, id)
+		s.Zi, s.Hao, s.NativePlace, s.CurrentPlace, s.BurialPlace, s.MaritalStatus, s.SortOrder, s.SonInLawType, id)
 	if err != nil {
+		return err
+	}
+	// 女儿（女性成员）名下配偶 type 一并归一为 正配（仅本次保存所属成员），保证排序/名分口径一致
+	if err := normalizeDaughterSpouseTypesTx(tx, memberID); err != nil {
 		return err
 	}
 	if requestedOrder > 0 || typeChanged {
@@ -443,6 +467,9 @@ func (h *SpouseHandler) applyDelete(id int64, changedBy int, changedByName strin
 	}
 	// 删除后把该成员剩余配偶婚次收口为 1..N（不重复、不留空洞）
 	if oldErr == nil && old != nil && old.MemberID > 0 {
+		if err := normalizeDaughterSpouseTypesTx(tx, old.MemberID); err != nil {
+			return err
+		}
 		if err := reorderSpousesTx(tx, old.MemberID, 0, 0); err != nil {
 			return err
 		}

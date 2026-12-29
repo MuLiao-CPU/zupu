@@ -335,9 +335,10 @@ import { lostContactText, memberKnown, NO_HEIR_TRAD } from '../utils/memberFlags
 import { fosterRows, fosterNames, isJiantiao, zuRows, zuNames } from '../utils/adoptInfo'
 import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark } from '../utils/spouseStatus'
+import { daughterSpouseLabel } from '../utils/sonInLaw'
 import { motherSpouseOf } from '../utils/spouseGroups'
 import { lineageParentId } from '../utils/lineage'
-import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife } from '../utils/ruzhui'
+import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife, decorateRuzhuiHang } from '../utils/ruzhui'
 import { pickMainRootIds } from '../utils/mainRoot'
 import { compareSiblings } from '../utils/rank'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
@@ -1154,7 +1155,8 @@ const familyTitle = computed(() => {
 // 结构对齐原写死 PEOPLE：gen/rel/name/elder/spouses[{name,children[]}]/birth/death/lifespan/origin/marriedOut/detail
 // 谱序：世代升序，代内 DFS 先根序（长房先、男先女后、兄弟按排行长幼）
 const people = computed(() => {
-  const list = members.value
+  // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中 generation/father_id 不变
+  const list = decorateRuzhuiHang(members.value)
   if (!list.length) return []
 
   // 建索引：挂父子、区分儿女
@@ -1261,11 +1263,16 @@ const people = computed(() => {
       // 牒记式是文字列，没有「父亲直连组」这一列；null 时沿用改前外观（挂第一位配偶），
       // 所以「无母亲信息的老库 + mother_default=0」逐字不变。
       const kids = [...node.sons, ...node.daughters]
-      const spouses = (node.spouses || []).map(s => ({ id: s.id, name: fullName(s), mark: spouseMaritalMark(s), children: [] }))
+      // tag = 女儿配偶的「入赘 / 女婿」显示（未标=女婿；资料格括注：配偶某（入赘·卒））；
+      // 男性成员的配偶不显示该标签（仍按原样只写配偶姓名 + 婚姻状态）
+      const spouses = (node.spouses || []).map(s => ({
+        id: s.id, name: fullName(s), mark: spouseMaritalMark(s),
+        tag: Number(node.gender) === 2 ? daughterSpouseLabel(s) : '', children: []
+      }))
       // 入赘者没有配偶条目、但子女的生母是本谱女性 → 把推断出的妻补进配偶列，子女归到她名下
       if (!spouses.length && kids.length && isRuzhui(node)) {
         const w = ruzhuiWife(node, list)
-        if (w) spouses.push({ id: -1, name: fullName(w), mark: '', children: [] })
+        if (w) spouses.push({ id: -1, name: fullName(w), mark: '', tag: '', children: [] })
       }
       if (kids.length) {
         if (!spouses.length) {
@@ -1284,7 +1291,7 @@ const people = computed(() => {
       // 姐妹/女儿（本支条目显示，默认开）：同父的女性节点，跨外纪也算；按【出生年份】区分姐/妹
       let sistersText = ''
       const sibParent = lineageParentId(node)
-      if (diejiShowSisters.value && node.gender !== 2 && sibParent) {
+      if (diejiShowSisters.value && node.gender !== 2 && sibParent && !node._ruzhui_attach) {
         const sis = list
           .filter(m => lineageParentId(m) === sibParent && m.id !== node.id && m.gender === 2)
         if (sis.length) {
@@ -1317,6 +1324,8 @@ const people = computed(() => {
         ruzhui: isRuzhui(node) ? ruzhuiText(node, list) : '',
         rel: (() => {
           const myType = node.record_type === '外纪' ? '外纪' : '内纪'
+          // 入赘挂岳父（显示层）：仍是「入赘 / 入赘某氏」，不写成岳父的第几子
+          if (node._ruzhui_attach) return ruzhuiShortLabel(node, list)
           // 上辈在同一支（同 record_type）才标父子关系；跨边界或无父者为该支开基祖
           if (lineageParentId(node) && idMap[lineageParentId(node)]) {
             const dad = idMap[lineageParentId(node)]
@@ -1412,7 +1421,8 @@ function detailText(p) {
   if (p.ruzhui) parts.push(p.ruzhui)
   if (p.spouses) {
     for (const s of p.spouses) {
-      let t = `配偶${s.name}${s.mark ? '（' + s.mark + '）' : ''}`
+      const spTags = [s.tag, s.mark].filter(Boolean)
+      let t = `配偶${s.name}${spTags.length ? '（' + spTags.join('·') + '）' : ''}`
       if (s.children && s.children.length) t += ' 子女' + s.children.join('、')
       parts.push(t)
     }

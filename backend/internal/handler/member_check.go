@@ -80,6 +80,7 @@ type checkSpouse struct {
 	MemberID       int64
 	Name           string
 	Type           string
+	SonInLawType   string
 	MaritalStatus  string
 	DeathGregorian string
 	DeathLunar     string
@@ -311,7 +312,8 @@ func (h *MemberIOHandler) Check(c *gin.Context) {
 				MemberID: m.ID, Name: m.Name, Generation: m.Generation,
 				Branch: branchName(m),
 				Detail: fmt.Sprintf("配偶「%s」（%s）重复登记 %d 次（配偶ID: %d 等）",
-					emptyAs(s.Name, "（无姓名）"), emptyAs(s.Type, "未标类型"), len(counts[k]), s.ID),
+					emptyAs(s.Name, "（无姓名）"),
+					emptyAs(spouseDisplayType(s.Type, s.SonInLawType, m.Gender), "未标类型"), len(counts[k]), s.ID),
 			})
 		}
 		// 多个正配
@@ -330,7 +332,8 @@ func (h *MemberIOHandler) Check(c *gin.Context) {
 				break
 			}
 		}
-		if len(zhengpei) > 1 && !hasClosed {
+		// 女儿（女性成员）的配偶 type 固定为 正配（界面不显示名分），多位配偶不算「多个正配」异常
+		if m.Gender != 2 && len(zhengpei) > 1 && !hasClosed {
 			names := make([]string, 0, len(zhengpei))
 			for _, s := range zhengpei {
 				names = append(names, emptyAs(s.Name, "（无姓名）"))
@@ -348,7 +351,8 @@ func (h *MemberIOHandler) Check(c *gin.Context) {
 				spouseAbnormal = append(spouseAbnormal, checkItem{
 					MemberID: m.ID, Name: m.Name, Generation: m.Generation,
 					Branch: branchName(m),
-					Detail: fmt.Sprintf("配偶记录缺少姓名（配偶ID: %d，类型：%s）", s.ID, emptyAs(s.Type, "未标")),
+					Detail: fmt.Sprintf("配偶记录缺少姓名（配偶ID: %d，类型：%s）", s.ID,
+						emptyAs(spouseDisplayType(s.Type, s.SonInLawType, m.Gender), "未标")),
 				})
 			}
 		}
@@ -538,7 +542,7 @@ func loadCheckMembers(db *sql.DB) ([]checkMember, error) {
 }
 
 func loadCheckSpouses(db *sql.DB) ([]checkSpouse, error) {
-	rows, err := db.Query(`SELECT id, member_id, COALESCE(name,''), COALESCE(type,''), COALESCE(marital_status,''), COALESCE(death_gregorian,''), COALESCE(death_lunar,''), COALESCE(death_era,'') FROM spouses ORDER BY member_id, id`)
+	rows, err := db.Query(`SELECT id, member_id, COALESCE(name,''), COALESCE(type,''), COALESCE(son_in_law_type,''), COALESCE(marital_status,''), COALESCE(death_gregorian,''), COALESCE(death_lunar,''), COALESCE(death_era,'') FROM spouses ORDER BY member_id, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -546,7 +550,7 @@ func loadCheckSpouses(db *sql.DB) ([]checkSpouse, error) {
 	out := []checkSpouse{}
 	for rows.Next() {
 		var s checkSpouse
-		if err := rows.Scan(&s.ID, &s.MemberID, &s.Name, &s.Type, &s.MaritalStatus, &s.DeathGregorian, &s.DeathLunar, &s.DeathEra); err != nil {
+		if err := rows.Scan(&s.ID, &s.MemberID, &s.Name, &s.Type, &s.SonInLawType, &s.MaritalStatus, &s.DeathGregorian, &s.DeathLunar, &s.DeathEra); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

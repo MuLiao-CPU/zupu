@@ -274,8 +274,9 @@ import { dateDisplayMode } from '../utils/dateDisplay'
 import { lostContactText, memberKnown, NO_HEIR_TRAD } from '../utils/memberFlags'
 import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark } from '../utils/spouseStatus'
+import { daughterSpouseLabel } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
-import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife } from '../utils/ruzhui'
+import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife, decorateRuzhuiHang } from '../utils/ruzhui'
 import { compareSiblings } from '../utils/rank'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import { branchCtx } from '../utils/branchContext'
@@ -936,7 +937,8 @@ const familyTitle = computed(() => {
 // 结构对齐原写死 PEOPLE：gen/rel/name/elder/spouses[{name,children[]}]/birth/death/lifespan/origin/marriedOut/detail
 // 谱序：世代升序，代内 DFS 先根序（长房先、男先女后、兄弟按排行长幼）
 const people = computed(() => {
-  const list = members.value
+  // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变
+  const list = decorateRuzhuiHang(members.value)
   if (!list.length) return []
 
   // 建索引：挂父子、区分儿女
@@ -992,11 +994,15 @@ const people = computed(() => {
     genMap[g].forEach((node, idx) => {
       // 子女（子先女后，按排行），挂到第一个配偶
       const children = [...node.sons, ...node.daughters].map(c => fullName(c))
-      const spouses = (node.spouses || []).map(s => ({ name: fullName(s), mark: spouseMaritalMark(s), children: [] }))
+      // tag = 女儿配偶的「入赘 / 女婿」显示（未标=女婿；子女随父/母与此无关，仅谱书用字）
+      const spouses = (node.spouses || []).map(s => ({
+        name: fullName(s), mark: spouseMaritalMark(s),
+        tag: Number(node.gender) === 2 ? daughterSpouseLabel(s) : '', children: []
+      }))
       // 入赘者无配偶条目、子女的生母是本谱女性 → 把推断出的妻补进配偶列（子女随她显示）
       if (!spouses.length && children.length && isRuzhui(node)) {
         const w = ruzhuiWife(node, list)
-        if (w) spouses.push({ name: fullName(w), mark: '', children: [] })
+        if (w) spouses.push({ name: fullName(w), mark: '', tag: '', children: [] })
       }
       if (children.length) {
         if (spouses.length) spouses[0].children = children
@@ -1009,8 +1015,8 @@ const people = computed(() => {
         rel: (() => {
           const pid = lineageParentId(node)
           const dad = pid ? idMap[pid] : null
-          if (!dad) {
-            // 入赘者不作「支祖」：关系格写「入赘 / 入赘某氏」
+          if (!dad || node._ruzhui_attach) {
+            // 入赘者不作「支祖」：关系格写「入赘 / 入赘某氏」（挂岳父后也保持入赘标注）
             if (isRuzhui(node)) return ruzhuiShortLabel(node, list)
             return '支祖'
           }
@@ -1055,7 +1061,8 @@ function detailText(p) {
   if (p.ruzhui) parts.push(p.ruzhui)
   if (p.spouses) {
     for (const s of p.spouses) {
-      let t = `配偶${s.name}${s.mark ? '（' + s.mark + '）' : ''}`
+      const spTags = [s.tag, s.mark].filter(Boolean)
+      let t = `配偶${s.name}${spTags.length ? '（' + spTags.join('·') + '）' : ''}`
       if (s.children && s.children.length) t += ' 子女' + s.children.join('、')
       parts.push(t)
     }

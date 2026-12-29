@@ -11,7 +11,7 @@
               <div class="header-left">
                 <el-avatar v-if="spouse.portrait" :src="thumbUrl(spouse.portrait, 120)" :size="48" shape="square" class="avatar" />
                 <span class="serif">{{ spouse.name || (spouse.surname || '') + (spouse.given_name || '') }}</span>
-                <el-tag size="small" :type="spouse.type === '正配' ? 'danger' : spouse.type === '继配' ? 'warning' : 'info'">{{ spouse.type }}</el-tag>
+                <el-tag size="small" class="spouse-type-tag" :type="spouseTypeTone">{{ spouseTypeLabel }}</el-tag>
                 <el-tag v-if="spouse.sort_order" size="small" type="info" effect="plain">第{{ spouseOrderNo(spouse) }}任</el-tag>
                 <el-tag v-if="spouseStatusAuto(spouse)" size="small" type="info" effect="plain">丧偶（自动）</el-tag>
                 <el-tag v-else-if="spouseStatusLabel(spouse) !== '在婚'" size="small" type="warning" effect="plain">{{ spouseStatusLabel(spouse) }}</el-tag>
@@ -23,9 +23,10 @@
 
           <div class="info-grid">
             <div class="info-item"><span class="label">所属</span><span class="clickable" @click="goMember">{{ memberName }}</span></div>
-            <div class="info-item"><span class="label">类型</span><span>{{ spouse.type }}</span></div>
+            <div class="info-item"><span class="label">类型</span><span>{{ spouseTypeLabel }}</span></div>
             <div class="info-item"><span class="label">婚次</span><span>{{ spouse.sort_order ? '第' + spouse.sort_order + '任' : '—' }}</span></div>
             <div class="info-item"><span class="label">婚姻状态</span><span>{{ spouseStatusLabel(spouse) }}</span></div>
+            <div class="info-item" v-if="ownerIsFemale"><span class="label">入赘/女婿</span><span>{{ spouseTypeLabel === '入赘' ? '入赘（招婿进门，承本房/岳父一门）' : '女婿（非入赘，普通嫁女）' }}</span></div>
             <div class="info-item"><span class="label">家世</span><span>{{ spouse.family || '—' }}</span></div>
             <div class="info-item"><span class="label">字</span><span>{{ spouse.zi || '—' }}</span></div>
             <div class="info-item"><span class="label">号</span><span>{{ spouse.hao || '—' }}</span></div>
@@ -131,11 +132,12 @@
           <el-col :span="12"><el-form-item label="姓"><div class="hz-inline"><el-input v-model="editForm.surname" placeholder="配偶姓氏" /><el-button size="small" text type="primary" @click="openHanzi('surname')">生僻字</el-button></div></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="名"><div class="hz-inline"><el-input v-model="editForm.given_name" placeholder="配偶名" /><el-button size="small" text type="primary" @click="openHanzi('given_name')">生僻字</el-button></div></el-form-item></el-col>
         </el-row>
-        <el-form-item label="类型"><el-select v-model="editForm.type"><el-option :label="zhengpeiOptionLabel" value="正配" /><el-option label="继配" value="继配" /><el-option label="侧室" value="侧室" /></el-select></el-form-item>
+        <el-form-item v-if="!ownerIsFemale" label="类型"><el-select v-model="editForm.type"><el-option :label="zhengpeiOptionLabel" value="正配" /><el-option label="继配" value="继配" /><el-option label="侧室" value="侧室" /></el-select></el-form-item>
         <el-form-item label="婚次">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <el-input v-model="editForm.sort_order" placeholder="留空 = 保持原婚次" style="width:150px" inputmode="numeric" />
-            <span style="color:#909399;font-size:12px">第 N 任（{{ editForm.type || '该名分' }}可填第 {{ editOrderRange.min }}~{{ editOrderRange.max }} 任，≤{{ spouseOrderMax }}）；名分优先：正配永远在最前，继配/侧室不能越过正配，要排第一请先把名分改为正配；留空 = 保持原婚次；与已有婚次冲突时同类其余自动顺延</span>
+            <span v-if="ownerIsFemale" style="color:#909399;font-size:12px">第 N 任（婚次 1~N 按先后排：第 1 任、第 2 任…，可填第 {{ editOrderRange.min }}~{{ editOrderRange.max }} 任，≤{{ spouseOrderMax }}）；留空 = 保持原婚次；与已有婚次冲突时自动顺延</span>
+            <span v-else style="color:#909399;font-size:12px">第 N 任（{{ editForm.type || '该名分' }}可填第 {{ editOrderRange.min }}~{{ editOrderRange.max }} 任，≤{{ spouseOrderMax }}）；名分优先：正配永远在最前，继配/侧室不能越过正配，要排第一请先把名分改为正配；留空 = 保持原婚次；与已有婚次冲突时同类其余自动顺延</span>
           </div>
         </el-form-item>
         <el-form-item label="婚姻状态">
@@ -146,6 +148,15 @@
               <el-option v-if="editForm.marital_status !== ''" label="未填（按卒年自动）" value="" />
             </el-select>
             <span style="color:#909399;font-size:12px">留空 = 在婚；卒年有值时自动推断丧偶，手动设了以手动为准</span>
+          </div>
+        </el-form-item>
+        <el-form-item v-if="ownerIsFemale" label="入赘/女婿">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <el-radio-group v-model="editForm.son_in_law_type">
+              <el-radio-button value="">未标</el-radio-button>
+              <el-radio-button v-for="o in SON_IN_LAW_OPTIONS" :key="'sil-' + o.value" :value="o.value">{{ o.label }}</el-radio-button>
+            </el-radio-group>
+            <span style="color:#909399;font-size:12px">这是「女儿」的配偶：<b>入赘</b>=招婿进门（承本房/岳父一门），<b>女婿</b>=非入赘（普通嫁女）；<b>未标</b>=按「女婿」显示（老数据同此）</span>
           </div>
         </el-form-item>
         <el-form-item label="家世"><el-input v-model="editForm.family" /></el-form-item>
@@ -228,7 +239,7 @@
         <el-form-item label="籍贯"><el-input v-model="editForm.native_place" /></el-form-item>
         <el-form-item label="现居地"><el-input v-model="editForm.current_place" /></el-form-item>
         <el-form-item label="葬地"><el-input v-model="editForm.burial_place" /></el-form-item>
-        <el-form-item label="备注"><el-input v-model="editForm.remark" placeholder="例如：原配早逝，继配于某年续弦" /></el-form-item>
+        <el-form-item label="备注"><el-input v-model="editForm.remark" placeholder="例如：婚配经过、续弦年份等备注" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="editVisible = false">取消</el-button>
@@ -356,6 +367,7 @@ import { canEdit, canUseAI, canRollback, canViewDNA } from '../utils/auth'
 import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
 import { genderText } from '../utils/gender'
 import { MARITAL_OPTIONS, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, parseSpouseSortOrder, spouseOrderRange } from '../utils/spouseStatus'
+import { SON_IN_LAW_OPTIONS, normalizeSonInLawType, spouseDisplayType } from '../utils/sonInLaw'
 import AvatarCropper from '../components/AvatarCropper.vue'
 import HanziPicker from '../components/HanziPicker.vue'
 
@@ -405,12 +417,25 @@ const isVideo = (a) => a.category === '视频'
 const isAudio = (a) => a.category === '音频'
 const isPhoto = (a) => !isVideo(a) && !isAudio(a)
 const memberName = ref('')
+// 所属成员性别（1=男 2=女）：只有女性成员（女儿）的配偶才显示「入赘 / 女婿」选项
+const ownerGender = ref(0)
+const ownerIsFemale = computed(() => Number(ownerGender.value) === 2)
+// 配偶显示名分：女儿配偶 → 入赘/女婿（未标=女婿），不显示正配/继配/侧室；儿子配偶 → 原类型
+const spouseTypeLabel = computed(() => spouseDisplayType(spouse, ownerGender.value, '配'))
+const spouseTypeTone = computed(() => {
+  if (ownerIsFemale.value) return spouseTypeLabel.value === '入赘' ? 'warning' : 'info'
+  return spouse.type === '正配' ? 'danger' : spouse.type === '继配' ? 'warning' : 'info'
+})
 const editVisible = ref(false)
 const editForm = reactive({})
 // 该成员全部配偶（编辑弹窗里校验婚次：正配区块 / 继配区块 / 侧室区块；后端重排保证 1..N 无重复）
 const spouseList = ref([])
+// 女儿配偶不显示名分：校验按「全部正配、婚次 1..N」处理
+const orderSpouses = computed(() => ownerIsFemale.value
+  ? spouseList.value.map(s => ({ ...s, type: '正配' }))
+  : spouseList.value)
 const spouseOrderMax = computed(() => Math.max(spouseList.value.length, Number(spouse.sort_order) || 0, 1))
-const editOrderRange = computed(() => spouseOrderRange(spouseList.value, editForm.type, spouseId))
+const editOrderRange = computed(() => spouseOrderRange(orderSpouses.value, editForm.type, spouseId))
 // 除本人外还有正配 → 在「正配」选项上提示（只提示，不改任何已有数据）
 const zhengpeiOptionLabel = computed(() => {
   const other = spouseList.value.some(x => x && x.type === '正配' && Number(x.id) !== Number(spouseId))
@@ -470,6 +495,7 @@ async function load() {
     try {
       const { data: m } = await api.get(`/members/${data.member_id}`)
       memberName.value = m.name || (m.surname || '') + (m.given_name || '')
+      ownerGender.value = Number(m.gender) || 0
     } catch (e) { memberName.value = `ID:${data.member_id}` }
     // 加载该成员的全部配偶（编辑婚次时按名分区块校验：正配→继配→侧室）
     try {
@@ -582,6 +608,9 @@ function openEdit() {
   copy.birth_hour = copy.birth_hour || ''
   copy.death_hour = copy.death_hour || ''
   copy.marital_status = copy.marital_status || ''
+  copy.son_in_law_type = normalizeSonInLawType(copy.son_in_law_type)
+  // 女儿配偶：不显示名分、保存时固定为正配（老数据里的继配也归一）
+  if (ownerIsFemale.value) copy.type = '正配'
   copy.sort_order = copy.sort_order > 0 ? String(copy.sort_order) : ''
   // 去世标记（已故/失考/不详…）回显到卒年框，保存时再转回 death_era，避免“留空=在世”误判
   if (isDeathMark(copy.death_era) && !copy.death_gregorian) copy.death_gregorian = String(copy.death_era).trim()
@@ -600,7 +629,8 @@ async function saveSpouse() {
   // 名分优先：第 1 任只能正配，继配/侧室不能越过正配（要排第一请先把名分改为正配）
   const keepOrder = Number(spouse.sort_order) === Number(editForm.sort_order) && spouse.type === editForm.type
   const order = parseSpouseSortOrder(editForm.sort_order, spouseOrderMax.value, {
-    list: spouseList.value, type: editForm.type, excludeId: spouseId, keep: keepOrder
+    list: orderSpouses.value, type: editForm.type, excludeId: spouseId, keep: keepOrder,
+    femaleOwner: ownerIsFemale.value
   })
   if (!order.ok) {
     ElMessage.warning(order.message)
@@ -611,6 +641,10 @@ async function saveSpouse() {
   const payload = { ...editForm }
   payload.name = (payload.surname || '') + (payload.given_name || '')
   payload.sort_order = order.value
+  // 入赘/女婿：只有女儿的配偶才有；儿子（男成员）的配偶恒为空（不落库、不显示标签）
+  payload.son_in_law_type = ownerIsFemale.value ? normalizeSonInLawType(payload.son_in_law_type) : ''
+  // 女儿配偶：名分固定为正配（后端同口径兜底），界面不显示正配/继配/侧室
+  payload.type = ownerIsFemale.value ? '正配' : payload.type
   // 卒年规范化：留空=在世；"已逝"等标记转存 death_era
   normalizeDeathFields(payload)
   // 日期由换算函数写入；日历口径入库，决定详情页/行傳显示农历还是公历

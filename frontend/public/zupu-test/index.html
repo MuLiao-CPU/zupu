@@ -1021,7 +1021,10 @@ function spouseRole(i){
 const SP_TERMS = ['配', '继配', '娶', '聘', '侧室'];
 function spouseRoleAt(n, i){
   const o = n.spRoles && n.spRoles[i];
-  return o || (cfg.vertical ? spouseBookRole(i) : spouseRole(i));
+  if (o) return o;
+  // 女儿（女性成员）的配偶不显示名分：默认按「女婿」（传代树只显示 入赘/女婿）
+  if (n.gender === 'f') return '女婿';
+  return cfg.vertical ? spouseBookRole(i) : spouseRole(i);
 }
 /* 谱书式称谓（竖排古法用）：配 / 继配 / 三配…… */
 function spouseBookRole(i){
@@ -2199,7 +2202,9 @@ function editDetails(n){
     const row = document.createElement('div');
     row.className = 'row';
     const cur = (n.spRoles && n.spRoles[i]) || '';
-    const opts = ['<option value="">（默认）</option>'].concat(SP_TERMS.map(t =>
+    // 女儿（女性成员）的配偶只给 入赘/女婿；男性配偶仍是 配/继配/娶/聘/侧室
+    const terms = n.gender === 'f' ? ['入赘', '女婿'] : SP_TERMS;
+    const opts = ['<option value="">（默认）</option>'].concat(terms.map(t =>
       '<option value="' + t + '"' + (cur === t ? ' selected' : '') + '>' + t + '</option>')).join('');
     row.innerHTML = '<label>配偶 ' + (i + 1) + ' · ' + esc(spName) + ' 称谓<select data-i="' + i + '">' + opts + '</select></label>';
     spHost.appendChild(row);

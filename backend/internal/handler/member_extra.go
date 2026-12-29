@@ -153,7 +153,7 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 	// 查询配偶
 	spouseRows, _ := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, birth_hour,
-		death_gregorian, death_lunar, death_ganzhi, death_era, death_hour, death_calendar, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0)
+		death_gregorian, death_lunar, death_ganzhi, death_era, death_hour, death_calendar, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,'')
 		FROM spouses WHERE member_id = ?`+spouseOrderClause, id)
 	defer spouseRows.Close()
 
@@ -164,7 +164,7 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 			&s.BirthCalendar, &s.BirthGregorian, &s.BirthLunar, &s.BirthGanzhi, &s.BirthEra, &s.BirthHour,
 			&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra, &s.DeathHour, &s.DeathCalendar,
 			&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
-			&s.MaritalStatus, &s.SortOrder)
+			&s.MaritalStatus, &s.SortOrder, &s.SonInLawType)
 		s.fillMaritalDerived()
 		spouses = append(spouses, s)
 	}
@@ -432,7 +432,7 @@ func (h *MemberHandler) GetSpousesAsMothers(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 	rows, err := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
-		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0)
+		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,'')
 		FROM spouses WHERE member_id = ?`+spouseOrderClause, id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -447,7 +447,7 @@ func (h *MemberHandler) GetSpousesAsMothers(c *gin.Context) {
 			&s.BirthCalendar, &s.BirthGregorian, &s.BirthLunar, &s.BirthGanzhi, &s.BirthEra,
 			&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra,
 			&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
-			&s.MaritalStatus, &s.SortOrder)
+			&s.MaritalStatus, &s.SortOrder, &s.SonInLawType)
 		s.fillMaritalDerived()
 		list = append(list, s)
 	}

@@ -138,6 +138,9 @@ CREATE TABLE IF NOT EXISTS spouses (
     marital_status VARCHAR(16) DEFAULT '',
     -- 婚次（第 N 任，1 起；老库由 migrateSpouseOrder 按既有显示顺序回填）
     sort_order INT DEFAULT 0,
+    -- 女儿配偶的「入赘 / 女婿」标记（''=未标/老数据不显示；入赘=招婿；女婿=非入赘）。
+    -- 只对「本人是女性成员（女儿）」的配偶有意义；男性（儿子）的配偶恒为 ''。
+    son_in_law_type VARCHAR(16) DEFAULT '',
     family VARCHAR(128) DEFAULT '',
     birth_gregorian VARCHAR(16) DEFAULT '',
     birth_lunar VARCHAR(32) DEFAULT '',
@@ -544,7 +547,7 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_max_tokens', '2048');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_timeout_sec', '180');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_path', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('biography_criteria', '');
-INSERT OR REPLACE INTO settings (key, value) VALUES ('version', '1.4.6');
+INSERT OR REPLACE INTO settings (key, value) VALUES ('version', '1.4.7');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('deployed_at', CAST(strftime('%s','now') AS TEXT));
 INSERT OR IGNORE INTO settings (key, value) VALUES ('account_enabled', '0');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('account_submitters', '[]');
@@ -637,6 +640,8 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		`ALTER TABLE spouses ADD COLUMN marital_status VARCHAR(16) DEFAULT ''`,
 		// 婚次（第 N 任）；老数据回填见 migrateSpouseOrder
 		`ALTER TABLE spouses ADD COLUMN sort_order INT DEFAULT 0`,
+		// 女儿配偶的「入赘 / 女婿」标记：''=未标（老数据不显示标签）/ 入赘 / 女婿（仅女性成员的配偶有意义）
+		`ALTER TABLE spouses ADD COLUMN son_in_law_type VARCHAR(16) DEFAULT ''`,
 		`ALTER TABLE merit_steles ADD COLUMN border VARCHAR(16) DEFAULT 'none'`,
 		// 祠宇志 / 茔墓志：在既有 cemeteries（「祠堂与祖茔」共用表）上扩展，
 		// 不建平行主表；旧行 kind 留空（未分类，不猜），CultureView「祠墓」tab 仍照旧列出。

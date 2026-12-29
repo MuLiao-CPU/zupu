@@ -18,55 +18,85 @@
           </el-dropdown-menu>
         </template>
       </el-dropdown>
+      <TreeColorLegend variant="text" />
       <span class="hint">纯文字 + 直角连线 · 姓名竖排 · 排行/标注在名字左侧</span>
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
-    <div ref="wrapRef" class="canvas-wrap"
-         @wheel.prevent="onWheel"
-         @mousedown="onDown" @mousemove="onMove" @mouseup="onUp" @mouseleave="onUp"
-         @dblclick="zoomReset"
-         @touchstart.passive="onTouchStart" @touchmove="onTouchMove" @touchend="onTouchEnd">
-      <div class="stage" :style="stageStyle">
-      <svg :width="width * zoom" :height="height * zoom" :viewBox="`0 0 ${width} ${height}`">
-        <g v-for="(n, i) in visibleNodes" :key="n.id" :data-mid="n.mid" :data-copy="(n.outCopy || n.isCopy) ? 1 : 0" :data-nid="n.id" :data-parent-id="n.parentId">
-          <!-- 排行：竖排（行/一 各占一行），中文数字 -->
-          <text v-for="(ch, ri) in n.rankChars" :key="'r' + ri" :x="n.x - 16" :y="n.top + 14 + ri * 15"
-                text-anchor="middle" font-size="12" fill="#8a7f6d">{{ ch }}</text>
-          <!-- 出继 / 入继 / 收养 / 失考 / 无嗣：竖排，按短语分列（两种失考各占一列） -->
-          <g v-for="(col, ci) in n.markCols" :key="'mc' + ci" class="mark-col">
-            <text v-for="(ch, mi) in col" :key="mi" :x="n.x - 32 - ci * 14" :y="n.top + 14 + mi * 14"
-                  text-anchor="middle" font-size="11" :fill="n.markColor || '#a08060'">{{ ch }}</text>
+    <div class="canvas-outer">
+      <div ref="wrapRef" class="canvas-wrap"
+           @wheel.prevent="onWheel"
+           @mousedown="onDown" @mousemove="onMove" @mouseup="onUp" @mouseleave="onUp"
+           @dblclick="zoomReset"
+           @click="onCanvasClick"
+           @touchstart.passive="onTouchStart" @touchmove="onTouchMove" @touchend="onTouchEnd">
+        <div class="stage" :style="stageStyle">
+        <svg :width="width * zoom" :height="height * zoom" :viewBox="`0 0 ${width} ${height}`">
+          <g v-for="(n, i) in visibleNodes" :key="n.id" :data-mid="n.mid" :data-copy="(n.outCopy || n.isCopy) ? 1 : 0" :data-nid="n.id" :data-parent-id="n.parentId"
+             :data-gender="n.gender" :data-dead="n.dead ? 1 : 0"
+             class="t-node" :class="{ 'quick-selectable': quickMode, 'is-dead': n.dead, 'is-daughter': n.isFemale }" @click.stop="onNodeClick(n)">
+            <!-- 纯文字连线：姓名不加底色/描边，只按性别/生死改文字颜色（utils/treePalette.nameColors） -->
+            <!-- 点击命中区（触屏/鼠标都好点；透明不改变外观，也不超出姓名墨迹范围，避免影响导出/PDF 内容盒） -->
+            <rect class="t-node-hit" :x="n.x - 22" :y="n.top + 3" :width="44" :height="Math.max(1, (n.chars || []).length) * NAME_LH - 3" fill="transparent" />
+            <!-- 方位快捷添加：选中态高亮框（同人多份副本都框出） -->
+            <rect v-if="isQuickSelected(n)" class="quick-selected-ring"
+                  :x="n.x - 26" :y="n.top - 8" :width="52" :height="Math.max(1, (n.chars || []).length) * NAME_LH + 24"
+                  rx="8" fill="none" stroke="#409eff" stroke-width="2.5" vector-effect="non-scaling-stroke" />
+            <!-- 排行：竖排（行/一 各占一行），中文数字 -->
+            <text v-for="(ch, ri) in n.rankChars" :key="'r' + ri" :x="n.x - 16" :y="n.top + 14 + ri * 15"
+                  text-anchor="middle" font-size="12" fill="#8a7f6d">{{ ch }}</text>
+            <!-- 出继 / 入继 / 收养 / 失考 / 无嗣：竖排，按短语分列（两种失考各占一列） -->
+            <g v-for="(col, ci) in n.markCols" :key="'mc' + ci" class="mark-col">
+              <text v-for="(ch, mi) in col" :key="mi" :x="n.x - 32 - ci * 14" :y="n.top + 14 + mi * 14"
+                    text-anchor="middle" font-size="11" :fill="n.markColor || '#a08060'">{{ ch }}</text>
+            </g>
+            <!-- 过继配对同色圆点：每条关系一个，色号与出继/入继/嗣孙文字一致 -->
+            <circle v-for="(d, di) in n.markDots" :key="'md' + di" :cx="d.x" :cy="d.y" r="2.6"
+                    :fill="d.color" class="adopt-dot" :data-rel="d.key || null"><title>{{ d.title }}</title></circle>
+            <!-- 姓名：竖排一字一行；女儿=女儿色系深色文字色（已逝更暗），儿子=原深墨（已逝灰） -->
+            <text v-for="(ch, ci) in n.chars" :key="ci" :x="n.x" :y="n.top + 14 + ci * 18"
+                  text-anchor="middle" font-size="15" class="nm" :fill="n.outCopy ? '#8a7f6d' : n.nameColor">{{ ch }}</text>
+            <!-- 女儿：在排行列下方加「女」 -->
+            <text v-if="n.isFemale" :x="n.x - 16" :y="n.top + 14 + n.rankChars.length * 15"
+                  text-anchor="middle" font-size="12" fill="#8a7f6d">女</text>
+            <!-- 已逝：「卒」角标（不占布局，不改变姓名无底色样式） -->
+            <g v-if="n.dead" class="node-dead-badge" pointer-events="none"
+               :transform="`translate(${n.box.x + n.box.w - 2}, ${n.box.y + n.box.h - 1 - DEAD_MARK.size})`">
+              <rect x="0" y="0" :width="DEAD_MARK.size" :height="DEAD_MARK.size" rx="3" :fill="DEAD_MARK.fill" />
+              <text :x="DEAD_MARK.size / 2" :y="DEAD_MARK.size / 2 + 4" text-anchor="middle"
+                    :font-size="DEAD_MARK.fontSize" font-weight="bold" font-family="Songti SC, SimSun, serif"
+                    :fill="DEAD_MARK.ink">{{ DEAD_MARK.text }}</text>
+            </g>
+            <!-- 配偶：与本人并排（右侧），正配/继配标签在配偶名字的右边 -->
+            <g v-for="(sp, si) in n.spouses" :key="'sp' + si">
+              <text v-for="(ch, ci) in sp.chars" :key="ci" :x="n.x + 46 + si * 44" :y="n.top + 14 + ci * 16"
+                    text-anchor="middle" font-size="13" class="nm" fill="#7a6a52">{{ ch }}</text>
+              <text v-for="(ch, ci) in sp.typeChars" :key="'t' + ci" :x="n.x + 60 + si * 44" :y="n.top + 20 + ci * 11"
+                    text-anchor="middle" font-size="9" fill="#b9b0a0">{{ ch }}</text>
+            </g>
           </g>
-          <!-- 过继配对同色圆点：每条关系一个，色号与出继/入继/嗣孙文字一致 -->
-          <circle v-for="(d, di) in n.markDots" :key="'md' + di" :cx="d.x" :cy="d.y" r="2.6"
-                  :fill="d.color" class="adopt-dot" :data-rel="d.key || null"><title>{{ d.title }}</title></circle>
-          <!-- 姓名：竖排一字一行 -->
-          <text v-for="(ch, ci) in n.chars" :key="ci" :x="n.x" :y="n.top + 14 + ci * 18"
-                text-anchor="middle" font-size="15" class="nm" :fill="n.outCopy ? '#8a7f6d' : '#2f2a22'">{{ ch }}</text>
-          <!-- 女儿：在排行列下方加「女」 -->
-          <text v-if="n.isFemale" :x="n.x - 16" :y="n.top + 14 + n.rankChars.length * 15"
-                text-anchor="middle" font-size="12" fill="#8a7f6d">女</text>
-          <!-- 配偶：与本人并排（右侧），正配/继配标签在配偶名字的右边 -->
-          <g v-for="(sp, si) in n.spouses" :key="'sp' + si">
-            <text v-for="(ch, ci) in sp.chars" :key="ci" :x="n.x + 46 + si * 44" :y="n.top + 14 + ci * 16"
-                  text-anchor="middle" font-size="13" class="nm" fill="#7a6a52">{{ ch }}</text>
-            <text v-for="(ch, ci) in sp.typeChars" :key="'t' + ci" :x="n.x + 60 + si * 44" :y="n.top + 20 + ci * 11"
-                  text-anchor="middle" font-size="9" fill="#b9b0a0">{{ ch }}</text>
+          <!-- 连线 -->
+          <g>
+            <path v-for="(d, i) in visibleLines" :key="'l' + i" :d="d" fill="none" stroke="#6b6152" stroke-width="1.1" />
           </g>
-        </g>
-        <!-- 连线 -->
-        <g>
-          <path v-for="(d, i) in visibleLines" :key="'l' + i" :d="d" fill="none" stroke="#6b6152" stroke-width="1.1" />
-        </g>
-        <!-- 右侧世代标签（可开关） -->
-        <g v-if="showGenLabel">
-          <text v-for="(g, i) in layout.gens" :key="'g' + i" :x="width - 40" :y="g.y" font-size="11"
-                fill="#8a7f6d" text-anchor="start">{{ g.label }}</text>
-          <text v-for="(w, i) in layout.words" :key="'w' + i" :x="width - 12" :y="w.y" font-size="11"
-                fill="#b9b0a0" text-anchor="start">{{ w.word }}</text>
-        </g>
-      </svg>
+          <!-- 右侧世代标签（可开关） -->
+          <g v-if="showGenLabel">
+            <text v-for="(g, i) in layout.gens" :key="'g' + i" :x="width - 40" :y="g.y" font-size="11"
+                  fill="#8a7f6d" text-anchor="start">{{ g.label }}</text>
+            <text v-for="(w, i) in layout.words" :key="'w' + i" :x="width - 12" :y="w.y" font-size="11"
+                  fill="#b9b0a0" text-anchor="start">{{ w.word }}</text>
+          </g>
+        </svg>
+        </div>
       </div>
+      <!-- 方位快捷添加：公共叠加层 + 人物卡片 + 编辑/配偶弹窗（固定在画布可视区，随滚动/缩放跟随节点） -->
+      <QuickAddAround
+        ref="quickRef"
+        :members="members"
+        :enabled="quickAddEnabled"
+        :settings="quickSettings"
+        :anchor="quickAnchor"
+        :open-profile="openQuickProfile"
+        :refresh="refreshTree" />
     </div>
   </div>
 </template>
@@ -76,14 +106,24 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'v
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiMark } from '../utils/ruzhui'
+import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
 import { spouseMaritalMark } from '../utils/spouseStatus'
+import { spouseTypeText } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
 import { rankNum, compareSiblings } from '../utils/rank'
 import { exportInfiniteCanvasPdf, infiniteCanvasPdfMessage } from '../utils/treeExport'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
 import { ElMessage } from 'element-plus'
 import { ArrowDown } from '@element-plus/icons-vue'
+import { useRouter } from 'vue-router'
+import QuickAddAround from '../components/QuickAddAround.vue'
+import TreeColorLegend from '../components/TreeColorLegend.vue'
+import { useQuickAddSetting } from '../utils/quickAdd'
+import { canEdit } from '../utils/auth'
+import { DEAD_MARK, nameColors, isDeceased } from '../utils/treePalette'
+import { loadTreeColorSettings } from '../utils/treeColorSettings'
+
+const router = useRouter()
 
 const members = ref([])
 const zoom = ref(1)
@@ -220,10 +260,12 @@ function onTouchMove(e) {
 }
 function onTouchEnd() { pinch = null }
 let drag = null
+let dragMoved = false
 function onDown(e) {
   if (e.button !== 0) return
   const wrap = wrapRef.value
   if (!wrap) return
+  dragMoved = false
   const max = maxScroll()
   const ex = wrap.scrollLeft - shiftX.value
   const ey = wrap.scrollTop - shiftY.value
@@ -241,6 +283,7 @@ function onMove(e) {
   if (!wrap) return
   const ex = Math.min(Math.max(drag.ex - (e.clientX - drag.x), drag.minX), drag.maxX)
   const ey = Math.min(Math.max(drag.ey - (e.clientY - drag.y), drag.minY), drag.maxY)
+  if (Math.abs(e.clientX - drag.x) > 4 || Math.abs(e.clientY - drag.y) > 4) dragMoved = true
   setEffectiveScroll(ex, ey)
 }
 function onUp() { drag = null }
@@ -332,7 +375,8 @@ function exportPng() {
 const hasAdoptMark = computed(() => (members.value || []).some(m => Array.isArray(m.adoptions) && m.adoptions.length > 0))
 
 const layout = computed(() => {
-  const list = members.value || []
+  // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代
+  const list = decorateRuzhuiHang(members.value || [])
   const empty = { nodes: [], lines: [], gens: [], words: [], width: 800, height: 400 }
   if (!list.length) return empty
 
@@ -467,14 +511,24 @@ const layout = computed(() => {
       return cols
     })()
     const dotY = top + 14 + (markCols[0] ? markCols[0].length : 0) * 14 + 3
+    // 姓名文字色：按性别 + 生死（女儿=女儿色系深色 / 已逝更暗；儿子沿用原深墨/已逝灰；见 utils/treePalette）
+    // 纯文字连线不加底色；box 只用于「卒」角标定位，不再渲染色块。
+    const dead = isDeceased(n)
+    const nameColor = nameColors(n.gender, dead)
+    const box = { x: x - 17, y: top - 5, w: 34, h: Math.max(1, chars.length) * NAME_LH + 10 }
     const node = {
       id: n.id, parentId: parentIdOf.has(n.id) ? parentIdOf.get(n.id) : null, mid: n._realId || Math.abs(n.id), x, top, chars,
       rankChars: Array.from(rankLabel(n.rank || '')),
       isFemale: Number(n.gender) === 2,
+      gender: n.gender,
+      dead,
+      nameColor,
+      box,
       spouses: (n.spouses || []).map(sp => ({
         id: sp.id,
         chars: Array.from(sp.name || ((sp.surname || '') + (sp.given_name || '')) || '氏'),
-        typeChars: Array.from((sp.type || '配') + (spouseMaritalMark(sp) ? '（' + spouseMaritalMark(sp) + '）' : ''))
+        // 名分 + 括注：女儿配偶写 入赘/女婿（未标=女婿）+（卒）；男性配偶写 正配/继配/侧室
+        typeChars: Array.from(spouseTypeText(sp, '配', n.gender))
       })),
       markCols,
       markColor,
@@ -697,7 +751,75 @@ const visibleLines = computed(() => {
   })
 })
 
+// ===== 方位快捷添加（公共组件 QuickAddAround + utils/quickAdd，与宝塔式同一套） =====
+const quickSetting = useQuickAddSetting()
+const { enabled: quickAddEnabled, settings: quickSettings } = quickSetting
+const quickRef = ref(null)
+const quickMode = computed(() => quickAddEnabled.value && canEdit())
+
+// 选中的布局节点（按 selectedKey 精确到副本，找不到再按成员 id 兜底）
+const selectedLayoutNode = computed(() => {
+  const q = quickRef.value
+  if (!q || !q.active || !q.selectedId) return null
+  const list = layout.value.nodes || []
+  if (q.selectedKey) {
+    const hit = list.find(n => String(n.id) === String(q.selectedKey))
+    if (hit) return hit
+  }
+  return list.find(n => Number(n.mid) === Number(q.selectedId)) || null
+})
+// 纯文字图是滚动容器（虚拟滚动 + SVG viewBox 缩放）：叠加层放在滚动容器外，
+// 用「节点内容坐标 × zoom - 虚拟滚动位置」换算屏幕坐标，滚动/缩放/拖拽都跟随。
+const quickAnchor = computed(() => {
+  const n = selectedLayoutNode.value
+  if (!n) return null
+  const wrap = wrapRef.value
+  const z = zoom.value || 1
+  const offX = wrap ? (wrap.clientLeft || 0) : 0
+  const offY = wrap ? (wrap.clientTop || 0) : 0
+  const sx = offX + n.x * z - view.x
+  const sy = offY + n.top * z - view.y
+  const nameLen = Math.max(1, (n.chars || []).length)
+  const cardW = 40 * z
+  const cardH = (nameLen * NAME_LH + 10) * z
+  const spCount = (n.spouses || []).length
+  const unitLeft = offX + (n.x - 46) * z - view.x
+  const unitRight = offX + (spCount ? n.x + 46 + (spCount - 1) * 44 + 14 : n.x + 22) * z - view.x
+  return {
+    card: { x: sx - cardW / 2, y: sy, w: cardW, h: cardH },
+    unitLeft,
+    unitRight,
+    sideY: sy + (nameLen * NAME_LH * z) / 2,
+    bounds: { w: wrap ? wrap.offsetWidth : 1200, h: wrap ? wrap.offsetHeight : 800 }
+  }
+})
+
+function isQuickSelected(n) {
+  return !!quickRef.value && quickRef.value.isSelected(n.mid)
+}
+function onCanvasClick() {
+  if (dragMoved) { dragMoved = false; return }
+  if (quickRef.value) quickRef.value.onCanvasClick()
+}
+// 开关关闭时不接管点击（改前纯文字图点节点无动作）；开启后首次点击选中、再次点击同人进资料页
+function onNodeClick(n) {
+  if (dragMoved) return
+  if (!quickMode.value) return
+  if (quickRef.value) quickRef.value.onNodeClick(Number(n.mid) || Math.abs(n.id), n.id)
+}
+function openQuickProfile(raw) {
+  if (raw && raw.id) router.push(`/member/${raw.id}`)
+}
+// 局部刷新：只重新拉成员，保留当前滚动位置与缩放（不重置视图）
+async function refreshTree() {
+  const { data } = await api.get('/members/with-spouses')
+  members.value = data || []
+  await nextTick()
+}
+
 onMounted(async () => {
+  // 节点配色（settings.tree_male_color / tree_female_color；响应式，拿到后自动重绘）
+  loadTreeColorSettings()
   try {
     const { data } = await api.get('/members/with-spouses')
     members.value = data || []
@@ -705,7 +827,7 @@ onMounted(async () => {
     members.value = []
   }
   try {
-    const { data: st } = await api.get('/settings/family-surname')
+    const st = await quickSetting.load()
     inferMother.value = !!(st && st.mother_default)
   } catch (e) { /* ignore */ }
   await nextTick()
@@ -727,10 +849,13 @@ onBeforeUnmount(() => {
 .toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .toolbar .title { font-weight: 600; }
 .toolbar .hint { color: #999; font-size: 12px; }
-.canvas-wrap { height: calc(100vh - 150px); overflow: auto; border: 1px solid #eee; background: #fff; touch-action: none; cursor: grab; }
+.canvas-outer { position: relative; height: calc(100vh - 150px); }
+.canvas-wrap { height: 100%; overflow: auto; border: 1px solid #eee; background: #fff; touch-action: none; cursor: grab; }
 .adopt-dot { stroke: #fffdf6; stroke-width: 0.8; }
 .adopt-legend { font-size: 12px; color: #8a7f6d; white-space: nowrap; margin-left: 4px; }
 .stage { will-change: transform; }
 .stage > svg { display: block; }
 .nm { font-family: "Songti SC", "SimSun", serif; }
+.t-node.quick-selectable { cursor: pointer; }
+.quick-selected-ring { pointer-events: none; }
 </style>

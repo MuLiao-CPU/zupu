@@ -161,6 +161,33 @@
     <el-card class="section update-log">
       <template #header><span>版本更新日志</span></template>
       <el-collapse v-model="activeLogs">
+                                      <el-collapse-item name="logStable147">
+            <template #title>
+              <span class="log-title">v1.4.7</span>
+              <span class="log-count">2026-12-29 发布</span>
+            </template>
+            <div class="log-entry">
+              <div class="log-entry-head">
+                <span class="log-ver">v1.4.7</span>
+                <span class="log-date">2026-12-29</span>
+              </div>
+              <div class="log-entry-body">
+                <p><b>世系图配色（新增）</b></p>
+                <p>· 世系图节点按性别 + 已逝配色：宝塔式、纯文字连线、苏式垂吊图、垂丝图统一（新增公共配色模块，已逝者=同色系压暗 + 左下角「卒」角标，『已逝』标记（death_era）同样算已逝；配偶框保持原色与原括注）；工具栏加「男 / 女 / 卒·已逝」小图例；分页避让会跳过卒标，页数不变。</p>
+                <p>· 系统设置 → 家族设置 新增「世系图颜色」：儿子 / 女儿各有 5 个预设色（儿子 宣纸 / 青 / 蓝 / 紫 / 绿，女儿 粉 / 青 / 蓝 / 紫 / 绿）并支持「自定义…」取色板；配色落库 settings.tree_male_color / tree_female_color，改完四个树图自动重绘。</p>
+                <p>· 纯文字连线的配色改为「文字色」（姓名不再铺底色 / 描边）：女儿色由设置色系推导深一档色值（粉 #783242 / 蓝 #2a4985），已逝再暗一档。</p>
+                <p><b>方位快捷添加亲属（Issue #3）</b></p>
+                <p>· 宝塔式选中人物即出现「上父 / 左兄妹 / 右配偶 / 下子女」四方位按钮：加父亲沿用世代顺移确认并回写生父；兄妹按同父同母 + 排行插入；子女预填性别 / 生父 / 世代并排入长幼序；配偶复用成员详情的配偶弹窗。新增开关「方位快捷添加亲属」（settings.tree_quick_add，系统设置 + 工具栏，默认关）。</p>
+                <p>· 同一套交互推广到纯文字连线 / 苏式垂吊图 / 垂丝图 / 世代分层图（抽成公共组件与公共工具，各视图按缩放 / 平移 / 滚动 / 镜像换算叠加位置，选中高亮、人物卡片、点击空白取消、触屏 tap 一致）；关掉开关即恢复改前行为。</p>
+                <p><b>女儿配偶：入赘 / 女婿</b></p>
+                <p>· 女儿配偶新增「入赘 / 女婿」标记（son_in_law_type，仅女性成员的配偶有效，后端按所属成员性别兜底）：录入弹窗可选「未标 / 入赘（招婿）/ 女婿（非入赘）」，儿子不显示；成员详情、配偶资料 / 列表挂标签，宝塔 / 纯文字 / 垂吊 / 垂丝 / 世代分层 5 图与行传 / 五世图 / 牒记式 / 支谱 / 书页同步带出；老数据的「入赘」（clan_type=入赘）与子女归属逻辑保持原样。</p>
+                <p>· 女儿配偶不再显示「正配 / 继配 / 侧室」名分：录入弹窗只留「入赘 / 女婿」，后端把该女儿名下配偶统一按正配存（保存时同事务归一，不做全库迁移）；各视图与谱书统一显示 入赘 / 女婿（未标=女婿），男性成员的配偶仍保留 正配 / 继配 / 侧室。</p>
+                <p><b>导入与赘婿挂线（Issue #4）</b></p>
+                <p>· 多配偶导入类型逐个对应：「配偶」列支持逐位写「正配、继配」（顿号 / 逗号分隔）与成员逐个对应；留空则该成员名下配偶全部按正配；数量对不上时给出警告并回退为全部正配。</p>
+                <p>· 入赘（赘婿）挂到岳父名下：显示层按配偶关系推断岳父（不改库里的世代），宝塔 / 纯文字 / 垂吊 / 垂丝 / 世代分层 5 个世系图与牒记式、支谱、书页同步带出。</p>
+              </div>
+            </div>
+          </el-collapse-item>
                                       <el-collapse-item name="logStable146">
             <template #title>
               <span class="log-title">v1.4.6</span>
@@ -2219,7 +2246,7 @@ function compareVersion(a, b) {
 onMounted(async () => {
   try {
     const { data } = await api.get('/settings/version')
-    currentVersion.value = data.version || '1.4.6'
+    currentVersion.value = data.version || '1.4.7'
   } catch (e) { /* ignore */ }
   checkManifestUpdate() // 打开页面自动检查一次更新
 })

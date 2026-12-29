@@ -75,8 +75,9 @@ import { ref, computed, onMounted, watch } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiMark } from '../utils/ruzhui'
+import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
 import { spouseMaritalMark } from '../utils/spouseStatus'
+import { spouseTypeText } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
 import { compareSiblings } from '../utils/rank'
 import { groupChildrenByMother, motherGroupIndex as motherGroupIndexOf, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
@@ -181,7 +182,8 @@ const SPAN = 5
 const pages = computed(() => {
   errMsg.value = ''
   try {
-    const list = members.value || []
+    // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变
+    const list = decorateRuzhuiHang(members.value || [])
     if (!list.length) return []
     const genOf = m => Number(m.generation) || 0
     const byId = new Map(list.map(m => [m.id, m]))
@@ -212,7 +214,9 @@ const pages = computed(() => {
     const SP_COL_MAX = 3
     const SP_COL_STEP = 16          // 同一配偶的第二列再往右移多少（15px 字最小 15，取 16 留缝）
     function spousePlan(id) {
-      const sps = byId.get(id)?.spouses || []
+      const owner = byId.get(id)
+      const sps = owner?.spouses || []
+      const ownerGender = Number(owner && owner.gender) || 0
       const out = []
       let off = 0
       sps.forEach((sp) => {
@@ -223,7 +227,8 @@ const pages = computed(() => {
         for (let i = 0; i < nCols; i++) cols.push(chs.slice(i * per, (i + 1) * per))
         const dx = off + SPW
         const mark = spouseMaritalMark(sp)
-        out.push({ id: sp.id, type: sp.type || '', dx, cols, right: dx + (nCols - 1) * SP_COL_STEP + 13, typeChars: Array.from((sp.type || '配') + (mark ? '（' + mark + '）' : '')) })
+        // 名分 + 括注：女儿配偶写 入赘/女婿（未标=女婿）+（卒）；男性配偶写 正配/继配/侧室
+        out.push({ id: sp.id, type: sp.type || '', dx, cols, right: dx + (nCols - 1) * SP_COL_STEP + 13, typeChars: Array.from(spouseTypeText(sp, '配', ownerGender)) })
         off += SPW + (nCols - 1) * SP_COL_STEP
       })
       return out

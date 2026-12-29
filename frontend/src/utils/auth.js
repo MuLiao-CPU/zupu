@@ -82,3 +82,8 @@ export function isSuperAdmin() {
 export function canViewDNA() {
   return CHIEF_ROLES.includes(currentRole())
 }
+
+// 是否可修改系统设置（理事长及以上；后端 /settings/family-surname PUT 走 system_settings 权限项）
+export function canManageSystemSettings() {
+  return CHIEF_ROLES.includes(currentRole())
+}

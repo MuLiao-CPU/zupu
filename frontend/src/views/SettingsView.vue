@@ -17,6 +17,14 @@
             切换回关不会改动已有外姓成员的数据。
           </span>
         </el-form-item>
+        <el-form-item label="方位快捷添加">
+          <el-switch v-model="form.tree_quick_add" />
+          <span class="form-hint">
+            默认关。开：宝塔式世系图（/tree）点选人物后四周出现「上·父亲 / 左·兄妹 / 右·配偶 / 下·儿子·女儿」快捷入口，
+            保存后自动重算世代并按需顺移、刷新当前图；再次点击头像或「查看资料」仍打开原资料卡。
+            关：点击人物仍直接打开资料卡（与改前完全一致）。本开关不影响其它世系图，也不改任何已有成员数据。
+          </span>
+        </el-form-item>
         <el-form-item label="初始密码">
           <div class="initpw-box">
             <el-switch v-model="form.use_fixed_initial_password" active-text="使用固定初始密码（关 = 随机 / 姓名派生）" />
@@ -108,6 +116,60 @@
             <el-option label="全部显示农历" value="lunar" />
           </el-select>
           <span class="form-hint">「按各自选择」按每位成员记录里的历法显示（公历记录显示阳历，农历或未标历法按旧谱农历）；也可强制全站统一按阳历（公元）或农历显示。只影响成员列表、详情、谱书、世系图与 GEDCOM 导出的显示口径（Excel/CSV 导出的显式公历/年号列保持不变），<b>不会改动数据库里的任何日期值</b>；保存后刷新页面生效。</span>
+        </el-form-item>
+        <el-form-item label="世系图颜色">
+          <div class="tree-colors">
+            <div v-for="row in TREE_COLOR_ROWS" :key="row.key" class="tc-row">
+              <span class="tc-name">{{ row.label }}</span>
+              <span class="tc-chips">
+                <button v-for="p in TREE_COLOR_PRESETS[row.key]" :key="p.key" type="button"
+                        class="tc-chip" :class="{ 'is-active': form[row.field] === p.fill }"
+                        :style="{ background: p.fill, borderColor: colorTone(p.fill, TREE_COLOR_DEFAULTS[row.key]).stroke }"
+                        :title="`${row.label}：${p.label} ${p.fill}（已逝 = 自动压暗，描边 = 深一档）`"
+                        :data-key="p.key" :data-color="p.fill"
+                        @click="form[row.field] = p.fill">
+                  <span class="tc-chip-text" :style="{ color: colorTone(p.fill, TREE_COLOR_DEFAULTS[row.key]).stroke }">{{ p.label }}</span>
+                </button>
+                <!-- 自定义取色：按钮 → 打开 Element Plus 取色板（色相/饱和度/HEX 输入/预设色）；值仍是 #rrggbb -->
+                <span class="tc-custom-wrap">
+                  <button type="button" class="tc-custom-btn" :class="{ 'is-active': isCustomTreeColor(row) }"
+                          :data-key="row.key" :data-color="form[row.field]" :data-custom="isCustomTreeColor(row) ? '1' : '0'"
+                          :title="isCustomTreeColor(row) ? `${row.label}：自定义 ${form[row.field]}（点击修改）` : `${row.label}：自定义取色（打开取色板）`"
+                          @click="openTreeColorPicker(row)">
+                    <span class="tc-custom-swatch" :class="{ 'is-custom': isCustomTreeColor(row) }"
+                          :style="isCustomTreeColor(row) ? { background: form[row.field], borderColor: treeRowTone(row).stroke } : {}"></span>
+                    <span class="tc-custom-text">{{ isCustomTreeColor(row) ? form[row.field].toUpperCase() : '自定义…' }}</span>
+                  </button>
+                  <!-- 取色板本体：触发器缩成 1px 只为定位（点上面的按钮调 show()）；面板 teleport 到 body -->
+                  <el-color-picker
+                    :ref="el => setTreeColorPickerRef(row.key, el)"
+                    class="tc-custom-picker"
+                    :model-value="form[row.field]"
+                    :predefine="TREE_COLOR_PRESETS[row.key].map(p => p.fill)"
+                    :teleported="true"
+                    :clearable="false"
+                    :tabindex="-1"
+                    :aria-hidden="true"
+                    @active-change="val => onTreeColorActiveChange(row, val)"
+                    @change="val => onTreeColorPick(row, val)"
+                  />
+                </span>
+              </span>
+            </div>
+            <div class="tc-preview">
+              <span class="tc-pv-label">预览</span>
+              <span class="tc-pv" :style="{ background: maleTone.fill, borderColor: maleTone.stroke, color: maleTone.stroke }">子·在世</span>
+              <span class="tc-pv" :style="{ background: maleTone.deadFill, borderColor: maleTone.stroke, color: maleTone.stroke }">子·已逝</span>
+              <span class="tc-pv" :style="{ background: femaleTone.fill, borderColor: femaleTone.stroke, color: femaleTone.stroke }">女·在世</span>
+              <span class="tc-pv" :style="{ background: femaleTone.deadFill, borderColor: femaleTone.stroke, color: femaleTone.stroke }">女·已逝</span>
+            </div>
+            <span class="form-hint">
+              宝塔式 / 纯文字连线 / 苏式垂吊图 / 苏式垂丝图共用（世代分层图自带「女」标记，不套配色）。
+              已逝 = 当前主色自动压暗（HSL 降亮度、降饱和），描边 = 当前主色深一档，都会随你换的主色自动变；「卒」角标与配偶框不变。
+              预设之外可点「自定义…」用取色板任选颜色（可输入 HEX）；纯文字连线的女儿文字色由主色推导，过浅/过深会自动钳制到白底可读且已逝更暗。
+              默认「宣纸 / 粉」与改前完全一致。改完点「保存家族设置」生效，刷新后保持。
+            </span>
+          </div>
         </el-form-item>
       </el-form>
     </el-card>
@@ -365,6 +427,8 @@ import { ArrowDown } from '@element-plus/icons-vue'
 import api from '../api'
 import { displayRole, saveRoleAliases } from '../utils/auth'
 import AvatarCropper from '../components/AvatarCropper.vue'
+import { TREE_COLOR_PRESETS, TREE_COLOR_DEFAULTS, colorTone, normalizeHexColor } from '../utils/treePalette'
+import { applyTreeColorSettings } from '../utils/treeColorSettings'
 
 // ===== 家族信息 + 始祖设置 =====
 const form = reactive({
@@ -378,11 +442,49 @@ const form = reactive({
   xiuci: '重修',                 // 修次：創修/初修/二修/三修/四修/五修/重修/續修（或自定义）
   title_with_xiuci: false,       // 题名含修次（默认不勾）→「李氏創修族譜」
   allow_foreign_surname: false,  // 外姓入谱（外姓同宗）：默认关；开=成员可用非本族姓氏且可改
+  tree_quick_add: false,         // 宝塔式方位快捷添加（默认关）；开=点选人物后四周出现 上父/左兄妹/右配偶/下子女
+  tree_male_color: TREE_COLOR_DEFAULTS.male,     // 世系图儿子主色（宝塔/纯文字/垂吊/垂丝共用；已逝/描边自动推导）
+  tree_female_color: TREE_COLOR_DEFAULTS.female, // 世系图女儿主色
   use_fixed_initial_password: false,  // 固定初始密码开关（默认关）；开=建号/重置用固定密码
   fixed_initial_password: '',         // 固定初始密码（password 输入；接口不回显，留空=沿用已存的）
   fixed_initial_password_set: false   // 接口只回「是否已设置」，不回明文
 })
 const XIUCI_OPTS = ['創修', '初修', '二修', '三修', '四修', '五修', '重修', '續修']
+
+// ===== 世系图节点颜色（儿子/女儿各选主色；已逝色与描边自动由主色推导） =====
+const TREE_COLOR_ROWS = [
+  { key: 'male', label: '儿子颜色', field: 'tree_male_color' },
+  { key: 'female', label: '女儿颜色', field: 'tree_female_color' }
+]
+// 预览色块：随选中的主色实时变（已逝 = 该主色的暗色，描边 = 深一档）
+const maleTone = computed(() => colorTone(form.tree_male_color, TREE_COLOR_DEFAULTS.male))
+const femaleTone = computed(() => colorTone(form.tree_female_color, TREE_COLOR_DEFAULTS.female))
+function treeRowTone(row) { return row.key === 'male' ? maleTone.value : femaleTone.value }
+
+// ===== 自定义取色（Element Plus el-color-picker 取色板：色相/饱和度/HEX 输入/预设色） =====
+// 取色板组件挂在行内但触发器缩成 1px 只为定位；点「自定义…」按钮调它的 show() 弹出面板（teleport 到 body）。
+const treeColorPickerRefs = {}
+function setTreeColorPickerRef(key, el) { if (el) treeColorPickerRefs[key] = el }
+// 当前值不在该性别预设里 = 自定义色 → 自定义按钮高亮并回显当前 HEX；正好等于预设时由预设色块高亮
+function isCustomTreeColor(row) {
+  const cur = normalizeHexColor(form[row.field]) || TREE_COLOR_DEFAULTS[row.key]
+  return !TREE_COLOR_PRESETS[row.key].some(p => p.fill === cur)
+}
+function openTreeColorPicker(row) {
+  const picker = treeColorPickerRefs[row.key]
+  if (picker && typeof picker.show === 'function') picker.show()
+}
+// 拖动取色/点预设色时立即预览（预览色块与自定义色块都读 form）；点「确定」后也是同一个值
+function onTreeColorActiveChange(row, val) {
+  const hex = normalizeHexColor(val)
+  if (hex) form[row.field] = hex
+}
+// 确认取色：只接受 #rrggbb；乱填（非法）不覆盖当前色，提示后保留原值
+function onTreeColorPick(row, val) {
+  const hex = normalizeHexColor(val)
+  if (!hex) { ElMessage.warning('颜色格式无效，请用 #rrggbb（已保留当前颜色）'); return }
+  form[row.field] = hex
+}
 
 // ===== 用户权限（家族职务分配） =====
 const users = ref([])
@@ -670,6 +772,9 @@ onMounted(async () => {
     form.mother_default = !!data.mother_default
     form.date_display_mode = data.date_display_mode || (data.date_display_lunar ? 'lunar' : 'auto')
     form.allow_foreign_surname = !!data.allow_foreign_surname
+    form.tree_quick_add = !!data.tree_quick_add
+    form.tree_male_color = normalizeHexColor(data.tree_male_color) || TREE_COLOR_DEFAULTS.male
+    form.tree_female_color = normalizeHexColor(data.tree_female_color) || TREE_COLOR_DEFAULTS.female
     form.use_fixed_initial_password = !!data.use_fixed_initial_password
     form.fixed_initial_password_set = !!data.fixed_initial_password_set
     form.fixed_initial_password = ''   // 接口不回显明文：只显示「是否已设置」
@@ -743,13 +848,19 @@ async function saveSettings() {
     mother_default: form.mother_default,
     date_display_mode: form.date_display_mode,
     allow_foreign_surname: form.allow_foreign_surname,
+    tree_quick_add: form.tree_quick_add,
     use_fixed_initial_password: form.use_fixed_initial_password,
+    // 颜色再兜底一次：非法值回落默认主色（仍是 #rrggbb，后端同样会校验）
+    tree_male_color: normalizeHexColor(form.tree_male_color) || TREE_COLOR_DEFAULTS.male,
+    tree_female_color: normalizeHexColor(form.tree_female_color) || TREE_COLOR_DEFAULTS.female,
     xiuci: form.xiuci,
     title_with_xiuci: form.title_with_xiuci
   }
   // 只在填了新密码时提交（留空=沿用已存的固定密码，不清空）
   if (fpw) payload.fixed_initial_password = fpw
-  await api.put('/settings/family-surname', payload)
+  const { data: saved } = await api.put('/settings/family-surname', payload)
+  // 配色改动立刻应用到全站响应式色值（随后整页刷新，确保各视图/图例都拿到）
+  applyTreeColorSettings(saved || payload)
   ElMessage.success('已保存')
   location.reload()
 }
@@ -765,6 +876,29 @@ const roleAliasForm = ref({})
 .settings-page { max-width: 1000px; }
 .settings-form { max-width: 520px; }
 .form-hint { margin-left: 10px; color: #999; font-size: 12px; }
+.tree-colors { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.tc-row { display: flex; align-items: center; gap: 8px; }
+.tc-name { width: 70px; font-size: 13px; color: #606266; flex-shrink: 0; }
+.tc-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.tc-chip { width: 46px; height: 28px; border: 1.5px solid transparent; border-radius: 6px; cursor: pointer; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; }
+.tc-chip:hover { filter: brightness(0.97); }
+.tc-chip.is-active { box-shadow: 0 0 0 2px #409eff; }
+.tc-chip-text { font-weight: 600; }
+.tc-custom-wrap { position: relative; display: inline-flex; }
+.tc-custom-btn { height: 28px; display: inline-flex; align-items: center; gap: 4px; padding: 0 5px; border: 1.5px dashed #c0c4cc; border-radius: 6px; background: #fff; color: #606266; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.tc-custom-btn:hover { border-color: #409eff; color: #409eff; }
+.tc-custom-btn.is-active { border-style: solid; border-color: #909399; color: #303133; box-shadow: 0 0 0 2px #409eff; }
+.tc-custom-swatch { width: 12px; height: 12px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, .18); background: conic-gradient(#f56c6c, #e6a23c, #67c23a, #409eff, #9b59b6, #f56c6c); flex-shrink: 0; box-sizing: border-box; }
+.tc-custom-swatch.is-custom { border-radius: 3px; border-width: 1.5px; }
+.tc-custom-text { font-family: ui-monospace, Menlo, Consolas, monospace; letter-spacing: 0; }
+/* 取色板触发器：缩成 1px 仍保留布局位置，面板按它定位；真正交互用上面的「自定义…」按钮。
+   el-color-picker 的根元素不带父级 scoped 属性 → 必须用 :deep() 才能命中（含其内部 trigger）。 */
+.tc-custom-wrap :deep(.tc-custom-picker) { position: absolute; left: 0; top: 0; width: 1px !important; height: 1px !important; min-width: 0; padding: 0; opacity: 0; overflow: hidden; pointer-events: none; }
+.tc-custom-wrap :deep(.el-color-picker__trigger) { width: 1px !important; height: 1px !important; padding: 0; border: 0; }
+.tc-preview { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.tc-pv-label { font-size: 12px; color: #909399; }
+.tc-pv { display: inline-block; padding: 2px 8px; border-radius: 4px; border: 1px solid; font-size: 12px; }
+.tree-colors .form-hint { margin-left: 0; line-height: 1.6; }
 .initpw-box { display: flex; flex-direction: column; gap: 6px; width: 100%; }
 .initpw-box .form-hint { margin-left: 0; line-height: 1.6; }
 .initpw-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

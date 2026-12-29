@@ -10,9 +10,9 @@
           <router-link :to="`/spouse/${s.row.id}`" class="member-link">{{ s.row.name || (s.row.surname || '') + (s.row.given_name || '') }}</router-link>
         </template>
       </el-table-column>
-      <el-table-column label="类型" width="80">
+      <el-table-column label="类型" width="120">
         <template #default="s">
-          <el-tag size="small" :type="s.row.type === '正配' ? 'danger' : s.row.type === '继配' ? 'warning' : 'info'">{{ s.row.type }}</el-tag>
+          <el-tag size="small" class="spouse-type-tag" :type="spouseTypeTone(s.row)">{{ spouseTypeTextOf(s.row) }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="婚姻状态" width="110">
@@ -50,6 +50,7 @@ import { ref, onMounted } from 'vue'
 import api from '../api'
 import { formatLifeDates } from '../utils/dateFormat'
 import { spouseStatusLabel } from '../utils/spouseStatus'
+import { spouseDisplayType } from '../utils/sonInLaw'
 
 const loading = ref(false)
 const spouses = ref([])
@@ -75,6 +76,19 @@ async function load() {
 function getMemberName(id) {
   const m = allMembers.value.find(x => x.id === id)
   return m ? (m.name || (m.surname || '') + (m.given_name || '')) : `ID:${id}`
+}
+function getMemberGender(id) {
+  const m = allMembers.value.find(x => x.id === id)
+  return m ? Number(m.gender) || 0 : 0
+}
+// 类型列：女儿（女性成员）的配偶显示 入赘/女婿（未标=女婿），男性配偶仍显示 正配/继配/侧室
+function spouseTypeTextOf(row) {
+  return spouseDisplayType(row, getMemberGender(row && row.member_id), '配')
+}
+function spouseTypeTone(row) {
+  const g = getMemberGender(row && row.member_id)
+  if (Number(g) === 2) return spouseTypeTextOf(row) === '入赘' ? 'warning' : 'info'
+  return row.type === '正配' ? 'danger' : row.type === '继配' ? 'warning' : 'info'
 }
 
 onMounted(load)

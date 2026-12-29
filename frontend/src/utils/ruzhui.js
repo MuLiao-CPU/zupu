@@ -171,3 +171,142 @@ export function ruzhuiMark(m, opts = {}) {
   if (!isRuzhui(m)) return ''
   return opts.trad ? '入贅' : '入赘'
 }
+
+
+// ===== 入赘挂岳父（显示层，不改库）2026-12-27 Issue #4 =====
+//
+// 入赘女婿（clan_type=入赘）的亲生父母通常不在本谱，原本只能当一个「断代根」/孤立点。
+// 按族谱惯例：入赘应承岳父一门 —— 把本人挂到岳父（本谱成员）的孩子位置，作为「赘婿」一支，
+// 他的子女仍按 father_id 顺着这条线往下排。
+//
+// 推断链（不新增数据库列、不改任何数据）：
+//   入赘成员 → 他的子女（father_id=他）的 mother_id 指向的本谱女性（= 妻，见 ruzhuiWifeId）
+//   → 妻的 father_id（= 岳父）。
+// 条件：
+//   · 他本人当前在本谱名单里没有可挂的上辈（生父/生母不在名单）且没有可见的嗣父/养父；
+//   · 妻、岳父都在当前名单里，且三者同纪（外纪/内纪不混挂）；
+//   · 岳父不是他自己的后代（防成环）。
+// 推断不到 → 原样返回，保持「不标始祖」的现状。
+//
+// 世代：只在显示副本上给「入赘者本人 + 他的后代」一个有效世代（generation 字段的副本值），
+// 不回写数据库：
+//   · 入赘者本人显示为岳父世代+1（= 妻子那一代；妻子世代更高时取妻子世代）；
+//   · 他的后代至少比这个基准再深 d 代（d = 距入赘者的代数），若原 generation 已经够深则保持原值；
+//   · 对没有入赘挂岳父的数据，返回的成员对象/世代完全不变（老数据零影响）。
+const _RUZHU_ORIG_PARENT = (m) => {
+  if (!m) return 0
+  const f = Number(m.father_id) || 0
+  return f || Number(m.mother_id) || 0
+}
+
+function ruzhuiHasVisibleAdoptParent(m, byId) {
+  const ff = Number(m.foster_father_id) || 0
+  if (ff && byId.has(ff)) return true
+  const af = Number(m.adopt_father_id) || 0
+  if (af && byId.has(af)) return true
+  const ads = Array.isArray(m.adoptions) ? m.adoptions : []
+  return ads.some(a => a && Number(a.father_id) > 0 && byId.has(Number(a.father_id)))
+}
+
+function ruzhuiIsAncestor(ancestorId, nodeId, byId) {
+  let cur = byId.get(Number(nodeId) || 0)
+  const seen = new Set()
+  for (let guard = 0; cur && guard < 1000; guard++) {
+    const p = _RUZHU_ORIG_PARENT(cur)
+    if (!p) return false
+    if (p === ancestorId) return true
+    if (seen.has(p)) return false
+    seen.add(p)
+    cur = byId.get(p)
+  }
+  return false
+}
+
+/**
+ * 为世系图/谱书返回带「入赘挂岳父」显示信息的成员副本数组；无入赘可挂时原样返回。
+ * 副本上的字段：
+ *   _ruzhui_father_id  挂到哪位岳父名下（lineageParentId 会优先用它）
+ *   _ruzhui_wife_id    推断出的妻（本谱女性）
+ *   _ruzhui_attach     true = 本份是挂岳父的赘婿节点
+ *   generation         显示用世代（仅副本；库中 generation 不变）
+ */
+export function decorateRuzhuiHang(members, allMembers) {
+  const arr = Array.isArray(members) ? members : []
+  if (!arr.length) return arr
+  // byId = 当前视图可见成员；allById = 全量成员（用于推断妻/岳父——例如垂丝图默认隐藏女儿时，
+  // 妻子虽不在画面上，仍可用她推断岳父；但岳父必须可见才会挂过去）。
+  const byId = new Map()
+  for (const m of arr) if (m) byId.set(Number(m.id) || 0, m)
+  const pool = Array.isArray(allMembers) && allMembers.length ? allMembers : arr
+  const allById = new Map()
+  for (const m of pool) if (m) allById.set(Number(m.id) || 0, m)
+  const overrides = new Map()
+  const attached = []
+  for (const m of arr) {
+    if (!m || !isRuzhui(m)) continue
+    const id = Number(m.id) || 0
+    if (!id) continue
+    const f = Number(m.father_id) || 0
+    const mo = Number(m.mother_id) || 0
+    // 已有本谱可挂上辈（可见）→ 维持原挂法（不搬走）
+    if ((f && byId.has(f)) || (mo && byId.has(mo))) continue
+    if (ruzhuiHasVisibleAdoptParent(m, byId)) continue
+    const wifeId = Number(ruzhuiWifeId(m, pool)) || 0
+    const wife = allById.get(wifeId)
+    if (!wife || Number(wife.gender) !== 2) continue
+    const fatherId = Number(wife.father_id) || 0
+    const father = byId.get(fatherId)
+    if (!father || fatherId === id) continue
+    const rt = m.record_type || '内纪'
+    if ((wife.record_type || '内纪') !== rt || (father.record_type || '内纪') !== rt) continue
+    if (ruzhuiIsAncestor(id, fatherId, allById)) continue
+    const fatherGen = Number(father.generation) || 0
+    const targetGen = Math.max(fatherGen + 1, Number(wife.generation) || 0)
+    attached.push({ id, fatherId, wifeId, targetGen })
+    overrides.set(id, {
+      _ruzhui_father_id: fatherId,
+      _ruzhui_wife_id: wifeId,
+      _ruzhui_attach: true,
+      _ruzhui_base_gen: targetGen,
+      generation: targetGen
+    })
+  }
+  if (!attached.length) return arr
+
+  // 子女/后代下移：只影响显示副本；原 generation 已足够深则保持
+  const children = new Map()
+  for (const m of arr) {
+    if (!m) continue
+    const p = _RUZHU_ORIG_PARENT(m)
+    if (!p || !byId.has(p)) continue
+    if (!children.has(p)) children.set(p, [])
+    children.get(p).push(m)
+  }
+  for (const at of attached) {
+    const queue = [{ id: at.id, depth: 0 }]
+    const seen = new Set([at.id])
+    while (queue.length) {
+      const { id, depth } = queue.shift()
+      for (const child of children.get(id) || []) {
+        const cid = Number(child.id) || 0
+        if (!cid || seen.has(cid)) continue
+        seen.add(cid)
+        const d = depth + 1
+        const orig = Number(child.generation) || 0
+        const want = at.targetGen + d
+        const gen = Math.max(orig, want)
+        const o = overrides.get(cid) || {}
+        // 子辈自己若也是「入赘挂岳父」的节点，保留它自己的基准世代
+        if (!o._ruzhui_attach) {
+          if (o.generation === undefined || gen > o.generation) o.generation = gen
+        }
+        if (Object.keys(o).length) overrides.set(cid, o)
+        queue.push({ id: cid, depth: d })
+      }
+    }
+  }
+  return arr.map(m => {
+    const o = overrides.get(Number(m && m.id) || 0)
+    return o ? { ...m, ...o } : m
+  })
+}
