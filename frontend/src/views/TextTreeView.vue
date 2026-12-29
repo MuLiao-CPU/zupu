@@ -559,7 +559,9 @@ const layout = computed(() => {
     let mark = ''
     let markColor = ''
     let markDots = []
-    if (n.lost_contact) {
+    if (n.direct_ancestor) {
+      mark = '直系祖先'
+    } else if (n.lost_contact) {
       // 保留「，」：下面按短语分列，两种失考各占一列（去掉逗号会被按 6 字硬切）
       mark = lostContactText(memberKnown(n), !noKids, false)
     } else if (n._outCopy) {

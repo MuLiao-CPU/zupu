@@ -1429,7 +1429,7 @@ function bioInfoLine(b) {
   if (b.gender) a.push(b.gender)
   const bt = displayBirthRaw(b)
   const dt = displayDeathRaw(b)
-  if (bt || dt) a.push((bt ? '生 ' + bt : '生年未詳') + '　' + (dt ? '殁 ' + dt : '卒年未詳'))
+  if (bt || dt) a.push([bt ? '生 ' + bt : '生年未詳', dt ? '殁 ' + dt : ''].filter(Boolean).join('　')) // 标记型已故不补「卒年未詳」
   if (b.native_place) a.push('籍貫 ' + b.native_place)
   if (b.current_place) a.push('現居 ' + b.current_place)
   if (b.title) a.push(b.title)

@@ -230,7 +230,7 @@ const MARK_TEXT = {
   收: '收（收养，外姓进来）', 外: '外（出继外姓）',
   '入兼': '入兼（入继·兼祧，一子继两房）', '收兼': '收兼（收养·兼祧，一子继两房）',
   赘: '赘（入赘）', 祧: '祧（兼祧）', 迁: '迁（迁居外地）', 止: '止（无嗣无子女）',
-  '嗣孙': '嗣孙（孙辈出继祖辈承嗣）'
+  '嗣孙': '嗣孙（孙辈出继祖辈承嗣）', 直: '直（直系祖先，房支外单线补链到始祖）'
 }
 
 const members = ref([])
@@ -553,7 +553,7 @@ const layout = computed(() => {
   const markOf = new Map()
   const markColorOf = new Map()
   const markDotsOf = new Map()
-  const stat = { 失: 0, 夭: 0, 入: 0, 养: 0, 出: 0, 外: 0, 收: 0, '入兼': 0, '收兼': 0, 赘: 0, 祧: 0, 迁: 0, 止: 0, '嗣孙': 0, bothChuRu: 0, 夭未解析: 0 }
+  const stat = { 失: 0, 夭: 0, 入: 0, 养: 0, 出: 0, 外: 0, 收: 0, '入兼': 0, '收兼': 0, 赘: 0, 祧: 0, 迁: 0, 止: 0, '嗣孙': 0, 直: 0, bothChuRu: 0, 夭未解析: 0 }
   list.forEach(m => {
     const ct = String(m.clan_type || '')
     const isLost = Number(m.lost_contact) === 1
@@ -568,7 +568,8 @@ const layout = computed(() => {
     let mk = ''
     let mkColor = ''
     let mkDots = []
-    if (m._outMark) {
+    if (m.direct_ancestor) mk = '直'
+    else if (m._outMark) {
       mk = m._outMark
       if (m._adoptOut) { mkColor = m._outColor || ''; mkDots = m._adoptDots || [] }
     } else if (m._inMark) {

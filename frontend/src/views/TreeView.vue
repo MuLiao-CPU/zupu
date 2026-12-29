@@ -1061,8 +1061,10 @@ const markers = computed(() => {
   }
   nodes.value.forEach(n => {
     const noKids = !n.children || !n.children.length
-    // 优先级：失考 > 出继/入继 > 无嗣（有失考就不再叠加其它标记）
-    if (n.lost_contact) {
+    // 优先级：直系祖先 > 失考 > 出继/入继 > 无嗣（有失考就不再叠加其它标记）
+    if (n.direct_ancestor) {
+      pushPhrases(n, 'ancestor', ['直系祖先'])
+    } else if (n.lost_contact) {
       pushPhrases(n, 'lost', lostContactText(memberKnown(n), !noKids, false).split('，'))
     } else if (n._outMark) {
       pushPhrases(n, 'out', [n._outMark], { color: n._adoptOut ? n._outColor : '', relKey: n._adoptOut ? n._adoptPrimaryKey : '' })

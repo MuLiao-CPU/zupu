@@ -162,7 +162,8 @@ function rankChars(m) {
 // 标注：迁居失联 / 出继·入继·收养 / 无嗣（与「纯文字连线」大方块图同一套文案）
 function markCols(m, hasKids) {
   let mark = ''
-  if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false)
+  if (m.direct_ancestor) mark = '直系祖先'
+  else if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false)
   else if (m.adopt_father_id) mark = adoptInMark(m, lineageParentId(m) > 0)
   else if (hasZu(m)) mark = zuMark(m)
   else if (isRuzhui(m)) mark = ruzhuiMark(m)

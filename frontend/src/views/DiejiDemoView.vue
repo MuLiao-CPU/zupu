@@ -329,7 +329,7 @@ import { ElMessage } from 'element-plus'
 import api from '../api'
 import { readDiejiPreviewScale, saveDiejiPreviewScale, hasUserZoomPref, DIEJI_SCALE_KEY } from '../utils/viewZoomPrefs'
 import { uploadFontWithRecovery } from '../utils/fontUpload'
-import { formatLifeDates, displayBirthRaw, displayDeathRaw } from '../utils/dateFormat'
+import { formatLifeDates, displayBirthRaw, displayDeathRaw, isDeathMark } from '../utils/dateFormat'
 import { dateDisplayMode } from '../utils/dateDisplay'
 import { lostContactText, memberKnown, NO_HEIR_TRAD } from '../utils/memberFlags'
 import { fosterRows, fosterNames, isJiantiao, zuRows, zuNames } from '../utils/adoptInfo'
@@ -932,11 +932,11 @@ function bioMeta(b) {
     ? [b.birth_era, b.birth_lunar, b.birth_gregorian].filter(Boolean).join(' ')
     : displayBirthRaw(b)
   const dt = dateDisplayMode.value === 'auto'
-    ? [b.death_era, b.death_lunar, b.death_gregorian].filter(Boolean).join(' ')
+    ? [b.death_era, b.death_lunar, b.death_gregorian].filter(v => v && !isDeathMark(v)).join(' ')
     : displayDeathRaw(b)
   if (bt) parts.push('生 ' + bt)
-  if (dt) parts.push('卒 ' + dt)
-  if (!dt && bt) parts.push('在世')
+  if (dt) parts.push('卒 ' + dt) // 标记型已故不写「卒 已故」空标记，也不误标在世
+  if (!dt && bt && !isDeathMark(b.death_era) && !isDeathMark(b.death_gregorian)) parts.push('在世')
   if (b.native_place) parts.push('籍貫 ' + b.native_place)
   if (b.current_place) parts.push('現居 ' + b.current_place)
   if (b.title) parts.push(b.title)
@@ -1323,6 +1323,8 @@ const people = computed(() => {
         // 入赘/赘婿：资料格里注明「入赘某氏（妻某某）」，与关系格分工（关系格只写短标签）
         ruzhui: isRuzhui(node) ? ruzhuiText(node, list) : '',
         rel: (() => {
+          // 房支外补的直系祖先：关系格标「直系祖先」（真主根始祖保留原标）
+          if (node.direct_ancestor && !mainRootIds.has(Number(node.id))) return '直系祖先'
           const myType = node.record_type === '外纪' ? '外纪' : '内纪'
           // 入赘挂岳父（显示层）：仍是「入赘 / 入赘某氏」，不写成岳父的第几子
           if (node._ruzhui_attach) return ruzhuiShortLabel(node, list)

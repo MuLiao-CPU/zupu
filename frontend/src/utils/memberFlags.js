@@ -9,7 +9,7 @@ export function memberKnown(m) {
   const p = m || {}
   let birth = formatBirth(p)                                  // '生於…' | '生年未詳'
   birth = (!birth || birth === '生年未詳') ? '' : birth.replace(/^生於/, '生')
-  let death = formatDeath(p)                                  // '卒於…' | '卒年未詳/卒年失考' | ''
+  let death = formatDeath(p)                                  // '卒於…' | ''（标记型已故无空标记）
   // 去世标记（已故/失考/未详…）在「失联补失考」口径里仍算「殁未知」，不要当已知项重复写
   death = (!death || isDeathMark(p.death_era) || isDeathMark(p.death_gregorian)) ? '' : death.replace(/^卒於/, '殁')
   const burial = String(p.burial_place || '').trim()

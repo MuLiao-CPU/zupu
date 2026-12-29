@@ -66,6 +66,8 @@ type ChuiZhuMember struct {
 	AdoptRelKey       string          `json:"adopt_rel_key,omitempty"` // 本人这段过继关系的稳定键
 	UID               string          `json:"uid"`                     // 渲染用唯一键（出繼副本與本人同 id）
 	OutCopy           bool            `json:"out_copy"`                // 生父欄的「出繼」副本：只寫一句出繼說明
+	Generation        int64           `json:"generation"`              // 世代（书页版摊平分页数据时用）
+	FatherID          int64           `json:"father_id"`               // 实际挂靠父（过继调整后；书页版建树用）
 	LineageSide       string          `json:"lineage_side"`            // 兼容字段：兼祧子女归属（生父/嗣父）
 	LineageAdoptionID int64           `json:"lineage_adoption_id"`     // 兼祧子女按房归属（0=本房，>0=member_adoptions.id）
 }
@@ -831,6 +833,8 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 		AdoptSons:         n.adoptSons,
 		AdoptRelID:        n.adoptRelID,
 		AdoptRelKey:       n.adoptRelKey,
+		Generation:        n.generation,
+		FatherID:          n.parentID(),
 		LineageSide:       n.lineageSide,
 		LineageAdoptionID: n.lineageAdoptionID,
 		UID:               n.uid,
@@ -839,7 +843,7 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 		BirthDeath: birthDeathWithAge(formatBirthDeathCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra, n.birthHour, n.birthCal,
 			n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.deathHour, n.deathCal, dateDisplayMode),
 			memberLifespanYears(n.lifespan, n.birth, n.death), n.bio),
-		BirthDeathShort:  formatBirthDeathShort(n.birth, n.birthEra, n.death, n.deathEra, n.birthCal, n.deathCal, dateDisplayMode),
+		BirthDeathShort:  formatBirthDeathShort(n.birth, n.birthEra, n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.birthCal, n.deathCal, dateDisplayMode),
 		Spouse:           formatSpouseOld(n.spouses, int(n.gender)),
 		Burial:           formatBurial(n.burial),
 		Children:         formatChildren(len(bioSons)),
@@ -973,7 +977,7 @@ func formatZihao(zi, hao string) string {
 }
 
 // 去世标记：与前端 utils/dateFormat.js 的 DEATH_MARKS 保持一致。
-// 在谱书里，「已故/失考/不详…」都表示「已知去世但卒年失考」，不能当成年号渲染。
+// 在谱书里，「已故/失考/不详…」是去世标记，不能当成年号渲染；无具体日期时也不写「卒失考」。
 var deathMarkTexts = []string{"已逝", "已故", "逝世", "已卒", "殁", "病故", "亡故", "去世", "失考", "不详", "不詳", "未详", "未詳"}
 
 func isDeathMarkText(s string) bool {
@@ -989,6 +993,23 @@ func isDeathMarkText(s string) bool {
 // deathUnknown 卒年只写了去世标记（death_gregorian 或 death_era 任一命中）
 func deathUnknown(greg, era string) bool {
 	return isDeathMarkText(greg) || isDeathMarkText(era)
+}
+
+// hasConcreteDeath 是否有具体去世日期（公历年份/农历/年号/干支任一非标记值）。
+// 只有「已故/失考/不详」等标记、没有具体日期 = 标记型已故：谱面不写
+// 「卒失考/卒年不详」这类空标记（属主定论 2026-12-29，批量设已故后满图空标记）。
+// 标记与具体日期并存的老数据按具体日期显示，不再被标记盖掉。
+func hasConcreteDeath(greg, lunar, ganzhi, era string) bool {
+	if y := yearOf(greg); y != "" {
+		return true
+	}
+	for _, v := range []string{lunar, ganzhi, era} {
+		v = strings.TrimSpace(v)
+		if v != "" && !isDeathMarkText(v) {
+			return true
+		}
+	}
+	return false
 }
 
 func yearOf(s string) string {
@@ -1040,8 +1061,8 @@ func birthOnlyCN(gBirth, lBirth, zBirth, eBirth, hour, cal string, dateDisplayMo
 
 // 殊（已格式化）：如「殊民國十年」；未詳/去世标记返回 ""
 func deathOnlyCN(gDeath, lDeath, zDeath, eDeath, hour, cal string, dateDisplayMode string) string {
-	if deathUnknown(gDeath, eDeath) {
-		return ""
+	if !hasConcreteDeath(gDeath, lDeath, zDeath, eDeath) {
+		return "" // 标记型已故（无具体日期）不写空标记
 	}
 	if preferSolarDisplay(cal, dateDisplayMode) {
 		if s := solarPartCN(gDeath); s != "" {
@@ -1062,11 +1083,12 @@ func formatBirthDeathCN(gBirth, lBirth, zBirth, eBirth, bHour, bCal, gDeath, lDe
 	if s := lifePartCN(gBirth, lBirth, zBirth, eBirth, bHour, bCal, dateDisplayMode); s != "" {
 		parts = append(parts, "生"+s)
 	}
-	if deathUnknown(gDeath, eDeath) {
-		// 已故但卒年不详（含「失考」）：谱书按老谱口径写「卒失考」
-		parts = append(parts, "卒失考")
-	} else if s := lifePartCN(gDeath, lDeath, zDeath, eDeath, dHour, dCal, dateDisplayMode); s != "" {
-		parts = append(parts, "卒"+s)
+	// 标记型已故（已故/失考等、无具体去世日期）不写「卒失考」空标记；
+	// 有具体去世日期才写卒年（标记与具体日期并存时按具体日期）。
+	if hasConcreteDeath(gDeath, lDeath, zDeath, eDeath) {
+		if s := lifePartCN(gDeath, lDeath, zDeath, eDeath, dHour, dCal, dateDisplayMode); s != "" {
+			parts = append(parts, "卒"+s)
+		}
 	}
 	return strings.Join(parts, "。")
 }
@@ -1194,15 +1216,18 @@ func cnDigits(s string) string {
 }
 
 // 圖上用的生卒簡式：只到年（年號+年），無年號則用中文公歷年
-func formatBirthDeathShort(gBirth, eBirth, gDeath, eDeath, bCal, dCal string, dateDisplayMode string) string {
+func formatBirthDeathShort(gBirth, eBirth, gDeath, lDeath, zDeath, eDeath, bCal, dCal string, dateDisplayMode string) string {
 	parts := []string{}
 	if s := shortYear(eBirth, gBirth, bCal, dateDisplayMode); s != "" {
 		parts = append(parts, "生"+s)
 	}
-	if deathUnknown(gDeath, eDeath) {
-		parts = append(parts, "卒失考")
-	} else if s := shortYear(eDeath, gDeath, dCal, dateDisplayMode); s != "" {
-		parts = append(parts, "卒"+s)
+	// 标记型已故不写「卒失考」；有具体去世日期才写（年号是标记时退回公历/农历年份）
+	if hasConcreteDeath(gDeath, lDeath, zDeath, eDeath) {
+		if s := shortYear(eDeath, gDeath, dCal, dateDisplayMode); s != "" {
+			parts = append(parts, "卒"+s)
+		} else if i := strings.Index(lDeath, "年"); i > 0 {
+			parts = append(parts, "卒"+strings.TrimSpace(lDeath[:i])+"年") // 只有农历具体卒年：简式取农历年份
+		}
 	}
 	return strings.Join(parts, "。")
 }
@@ -1227,7 +1252,7 @@ func solarYearCN(g string) string {
 
 func shortYear(era, greg, cal string, dateDisplayMode string) string {
 	if isDeathMarkText(era) {
-		return ""
+		era = "" // 年号列是去世标记：不当年号，但公历具体年份仍要显示
 	}
 	if preferSolarDisplay(cal, dateDisplayMode) {
 		if s := solarYearCN(greg); s != "" {
@@ -1248,9 +1273,8 @@ func formatBirthDeath(birth, death string) string {
 	if y := yearOf(birth); y != "" {
 		parts = append(parts, "生"+y)
 	}
-	if isDeathMarkText(death) {
-		parts = append(parts, "卒失考")
-	} else if y := yearOf(death); y != "" {
+	// 标记型已故不写「卒失考」空标记
+	if y := yearOf(death); y != "" {
 		parts = append(parts, "卒"+y)
 	}
 	return strings.Join(parts, "")

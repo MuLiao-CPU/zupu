@@ -487,6 +487,7 @@ const tree = computed(() => {
   // 失考 / 無嗣 / 出繼·入繼 等「框右側豎排標注」文本，先算好列（佈局時要把標注寬度計入右延伸）
   function annotTextOf(n) {
     const noKids = !(n.children && n.children.length)
+    if (n.direct_ancestor) return '直系祖先'
     if (n.lost_contact) return lostContactText(memberKnown(n), !noKids, false)
     if (n._outMark) return n._outMark
     if (n._inMark) return n._inMark

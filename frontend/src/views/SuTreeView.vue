@@ -563,7 +563,8 @@ const tree = computed(() => {
     let txt = ''
     let color = ''
     let dots = []
-    if (n.lost_contact) txt = lostContactText(memberKnown(n), !noKids, false)
+    if (n.direct_ancestor) txt = '直系祖先'
+    else if (n.lost_contact) txt = lostContactText(memberKnown(n), !noKids, false)
     else if (n._adoptOut) { txt = n._outMark; color = n._outColor || ''; dots = n._adoptDots || [] }
     else if (n._outMark) txt = n._outMark
     else if (n._inMark) { txt = n._inMark; color = n._inColor || ''; dots = n._adoptDots || [] }
