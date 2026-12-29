@@ -61,12 +61,17 @@ import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
 import { spouseTypeText } from '../utils/sonInLaw'
+import { spouseMaritalMark } from '../utils/spouseStatus'
+import { spouseDisplayName } from '../utils/spouseDisplay'
 import { lineageParentId } from '../utils/lineage'
 import { compareSiblings } from '../utils/rank'
 import BookPageChrome from './BookPageChrome.vue'
 
 defineProps({ tanghao: { type: String, default: '族譜' } })
 const members = ref([])
+const ruzhuiHangOn = ref(true) // 入赘挂岳父开关（后台设置，默认开）
+const spouseShowName = ref(false) // 谱书配偶名稱（服务器设置，默认关=王氏）
+const compoundSurnames = ref([])
 const errMsg = ref('')
 // 紧凑排版：半幅内先自右向左并排、摆满一棚再换棚（关掉 = 一块占一棚，一页两块，版面更疏）
 
@@ -98,7 +103,7 @@ function buildSpouses(sps, ownerGender = 0) {
   ;(sps || []).forEach((sp) => {
     out.push({
       x,
-      chars: Array.from(sp.name || ((sp.surname || '') + (sp.given_name || '')) || '氏'),
+      chars: Array.from(spouseDisplayName(sp, spouseShowName.value, compoundSurnames.value)),
       typeChars: Array.from(spouseTypeText(sp, '配', ownerGender))
     })
     x += SPW
@@ -397,6 +402,9 @@ function goBack() {
 }
 
 onMounted(async () => {
+  api.get('/settings/family-surname')
+    .then(({ data }) => { ruzhuiHangOn.value = !data || data.ruzhui_hang_father_in_law !== false; spouseShowName.value = !!(data && data.spouse_show_name); compoundSurnames.value = (data && data.compound_surnames) || [] })
+    .catch(() => {})
   try {
     const { data } = await api.get('/members/with-spouses')
     members.value = data || []

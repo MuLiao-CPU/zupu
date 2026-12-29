@@ -1,0 +1,57 @@
+package handler
+
+import (
+	"strings"
+	"testing"
+)
+
+// 配偶名稱关时传统写法：surname 空但 name 全名也要写「王氏」，否则开关看起来无效。
+func TestChuiZhuSpouseTraditionalName(t *testing.T) {
+	cases := []struct {
+		name string
+		in   chuiZhuSpouse
+		want string
+	}{
+		{"有姓", chuiZhuSpouse{surname: "王", givenName: "秀兰", name: "王秀兰"}, "王氏"},
+		{"无姓全名", chuiZhuSpouse{name: "王秀兰"}, "王氏"},
+		{"无姓复姓全名", chuiZhuSpouse{name: "欧阳秀兰"}, "欧阳氏"},
+		{"只记王氏", chuiZhuSpouse{surname: "王", givenName: "氏", name: "王氏"}, "王氏"},
+		{"只记氏", chuiZhuSpouse{name: "氏"}, "氏"},
+		{"空", chuiZhuSpouse{}, ""},
+	}
+	for _, c := range cases {
+		if got := chuiZhuSpouseName(c.in); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+	if got := chuiZhuSpousePersonalName(chuiZhuSpouse{name: "王秀兰"}); got != "王秀兰" {
+		t.Errorf("本人姓名应保留全名: %q", got)
+	}
+}
+
+// 垂珠「显示卒年」关时用的无卒年文本：只生年，无卒年/寿数，葬地保留。
+func TestChuiZhuNoDeathText(t *testing.T) {
+	n := &chuiZhuNode{
+		id: 1, name: "李甲", birth: "1950", death: "1985", burial: "祖茔",
+		spouses: []chuiZhuSpouse{{id: 2, name: "王秀兰", birth: "1952", death: "1990", burial: "祖茔"}},
+	}
+	m := chuiZhuToMember(n, "auto")
+	if !strings.Contains(m.BirthDeath, "卒") || !strings.Contains(m.BirthDeathShort, "卒") {
+		t.Errorf("默认文本应含卒年: %q / %q", m.BirthDeath, m.BirthDeathShort)
+	}
+	for _, got := range []string{m.BirthDeathNoDeath, m.BirthDeathShortNoDeath} {
+		if strings.Contains(got, "卒") || strings.Contains(got, "寿") || !strings.Contains(got, "生") {
+			t.Errorf("无卒年文本不应含卒/寿且应保留生年: %q", got)
+		}
+	}
+	if len(m.Spouses) != 1 {
+		t.Fatalf("配偶数 %d", len(m.Spouses))
+	}
+	sp := m.Spouses[0]
+	if sp.Name != "王氏" || sp.PersonalName != "王秀兰" {
+		t.Errorf("配偶传统/本人姓名: %q / %q", sp.Name, sp.PersonalName)
+	}
+	if strings.Contains(sp.BirthDeathNoDeath, "卒") || !strings.Contains(sp.BirthDeathNoDeath, "葬祖茔") {
+		t.Errorf("配偶无卒年文本应去卒留葬: %q", sp.BirthDeathNoDeath)
+	}
+}

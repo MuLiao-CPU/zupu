@@ -31,6 +31,8 @@
       <el-button v-if="currentFontCustom" class="no-print" size="small" type="danger" plain @click="deleteCurrentFont">删除</el-button>
       <input ref="fontInput" type="file" accept=".ttf,.otf,.woff,.woff2"
              class="font-file-input" @change="onFontFile" />
+      <span class="mult-label no-print">配偶名稱</span>
+      <el-switch v-model="spouseShowName" class="no-print" size="small" @change="onSpouseShowNameChange" />
       <span class="mult-label no-print">无母归正配</span>
       <el-switch v-model="inferMother" class="no-print" size="small" @change="onMotherDefaultChange" />
       <span class="mult-label no-print">装订</span>
@@ -317,7 +319,7 @@
     <!-- 五世一提 · 书页版（垂珠体，A3 横版）：独立分页视图，不改动现有打印/导出逻辑 -->
     <el-dialog v-model="bookVisible" title="五世一提 · 书页版（A3 横版）" fullscreen append-to-body
                destroy-on-close modal-class="dieji-book-modal" @open="onBookOpen" @closed="onBookClosed">
-      <DiejiBookPages :tanghao="tanghao || familyTitle" />
+      <DiejiBookPages :tanghao="tanghao || familyTitle" :spouse-show-name="spouseShowName" :compound-surnames="compoundSurnames" />
     </el-dialog>
   </div>
 </template>
@@ -336,6 +338,7 @@ import { fosterRows, fosterNames, isJiantiao, zuRows, zuNames } from '../utils/a
 import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { daughterSpouseLabel } from '../utils/sonInLaw'
+import { spouseDisplayName } from '../utils/spouseDisplay'
 import { motherSpouseOf } from '../utils/spouseGroups'
 import { lineageParentId } from '../utils/lineage'
 import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife, decorateRuzhuiHang } from '../utils/ruzhui'
@@ -447,6 +450,8 @@ const junwang = ref('')
 const zuji = ref('')
 const diejiShowSisters = ref(true)   // 牒记式本支条目显示姐妹/女儿（家族设置，默认开）
 const inferMother = ref(false)       // 无母归正配（家族设置 mother_default，默认关，保持旧外观）
+const spouseShowName = ref(false)    // 谱书配偶名稱（家族设置 spouse_show_name，默认关=王氏；与垂珠同一键）
+const compoundSurnames = ref([])
 const bind = ref(false)               // 装订：true=打印时左侧预留装订线/活页孔栏
 
 // ===== 五世一提 · 书页版（垂珠体，A3 横版）：全屏弹窗里挂独立分页视图 =====
@@ -1266,13 +1271,13 @@ const people = computed(() => {
       // tag = 女儿配偶的「入赘 / 女婿」显示（未标=女婿；资料格括注：配偶某（入赘·卒））；
       // 男性成员的配偶不显示该标签（仍按原样只写配偶姓名 + 婚姻状态）
       const spouses = (node.spouses || []).map(s => ({
-        id: s.id, name: fullName(s), mark: spouseMaritalMark(s),
+        id: s.id, name: spouseDisplayName(s, spouseShowName.value, compoundSurnames.value), mark: spouseMaritalMark(s),
         tag: Number(node.gender) === 2 ? daughterSpouseLabel(s) : '', children: []
       }))
       // 入赘者没有配偶条目、但子女的生母是本谱女性 → 把推断出的妻补进配偶列，子女归到她名下
       if (!spouses.length && kids.length && isRuzhui(node)) {
         const w = ruzhuiWife(node, list)
-        if (w) spouses.push({ id: -1, name: fullName(w), mark: '', tag: '', children: [] })
+        if (w) spouses.push({ id: -1, name: spouseDisplayName(w, spouseShowName.value, compoundSurnames.value), mark: '', tag: '', children: [] })
       }
       if (kids.length) {
         if (!spouses.length) {
@@ -1811,6 +1816,17 @@ async function onMotherDefaultChange(v) {
 
 
 
+// 谱书「配偶名稱」：与垂珠同一服务器键，切换即存并重排本页（people 依赖 spouseShowName）
+async function onSpouseShowNameChange(v) {
+  const on = !!v
+  try {
+    await api.put('/settings/family-surname', { spouse_show_name: on })
+    ElMessage.success(on ? '谱书配偶已显示本人姓名' : '谱书配偶已恢复「王氏」写法')
+  } catch (e) {
+    ElMessage.error('配偶名稱设定保存失败：' + (e?.response?.data?.error || e?.message || e))
+  }
+}
+
 // ===== 回到頂部（右下角懸浮按鈕）=====
 // 本視圖的滾動容器是 .book（overflow:auto，見 book ref），不是 window
 const showTopBtn = ref(false)
@@ -1866,6 +1882,9 @@ async function load() {
     xiuci.value = fs.xiuci || '重修'                          // 修次（服务器设置，默认「重修」）
     diejiShowSisters.value = fs.dieji_show_sisters !== false  // 默认开
     inferMother.value = !!fs.mother_default                   // 无母归正配（服务器设置，默认关）
+    spouseShowName.value = !!fs.spouse_show_name              // 配偶名稱（服务器设置，默认关=王氏）
+    compoundSurnames.value = fs.compound_surnames || []
+    ruzhuiHangOn.value = fs.ruzhui_hang_father_in_law !== false // 入赘挂岳父（默认开）
   } catch (e) { /* ignore */ }
   // 谱头文化：谱序/凡例/祖训/族规 + 字辈派语
   try {

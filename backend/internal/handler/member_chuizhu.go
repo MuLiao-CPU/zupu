@@ -29,47 +29,50 @@ type ChuiZhuSpouse struct {
 	BirthDeath    string `json:"birth_death"`    // 生X卒Y
 	Bio           string `json:"bio"`            // 生平条目正文
 	// 女儿配偶的「入赘 / 女婿」标记：""=未标 / 入赘 / 女婿（谱书行传在关系字后括注：配 某（入赘）、赘婿某）
-	SonInLawType string `json:"son_in_law_type"`
+	SonInLawType      string `json:"son_in_law_type"`
+	BirthDeathNoDeath string `json:"birth_death_no_death"` // 垂珠「显示卒年」关时用：只生年（+葬地），无卒年/寿数
 }
 
 // ChuiZhuMember 垂珠体单个成员
 type ChuiZhuMember struct {
-	ID                int64           `json:"id"`
-	Name              string          `json:"name"`
-	Rel               string          `json:"rel"` // 關係格：長子/次子/三子…（父僅一子作「子」）
-	Rank              string          `json:"rank"`
-	Zihao             string          `json:"zihao"`
-	BirthDeath        string          `json:"birth_death"`
-	BirthDeathShort   string          `json:"birth_death_short"` // 圖上生卒簡式（只到年）
-	Spouse            string          `json:"spouse"`
-	Burial            string          `json:"burial"`
-	Children          string          `json:"children"`     // 生子N
-	Sons              []ChuiZhuSon    `json:"sons"`         // 诸子（名 + id，供图上列名/跳转）
-	Bio               string          `json:"bio"`          // 生平展示文本（行传用；与 /members 的 biography 同口径）
-	Biography         string          `json:"biography"`    // 生平展示文本（与 /members 的 biography 同字段名，供各视图统一读取）
-	Spouses           []ChuiZhuSpouse `json:"spouses"`      // 行传中配偶各占一列
-	Span              int             `json:"span"`         // 横向宽度权重（页内叶子数）
-	NoHeir            int             `json:"no_heir"`      // 无嗣
-	LostContact       int             `json:"lost_contact"` // 迁居外地失联
-	BirthKnown        bool            `json:"birth_known"`
-	DeathKnown        bool            `json:"death_known"`
-	BurialKnown       bool            `json:"burial_known"`
-	BirthStr          string          `json:"birth_str"`               // 已格式化生（如「生雍正十年…」），未詳為空
-	DeathStr          string          `json:"death_str"`               // 已格式化殊（如「殊民國十年」），未詳為空
-	Adopt             string          `json:"adopt"`                   // 出繼/入繼/養子/嗣孫 說明（嗣父、養父、嗣祖）
-	AdoptSons         string          `json:"adopt_sons"`              // 本人是嗣父/養父/嗣祖：嗣子某某、養子某某、嗣孫某某
-	AdoptChildren     string          `json:"adopt_children"`          // 承嗣子计数：嗣子N／养子N
-	AdoptSonList      []ChuiZhuSon    `json:"adopt_son_list"`          // 承嗣子列表（名 + id + 关系 id/稳定键）
-	AdoptSunChildren  string          `json:"adopt_sun_children"`      // 承嗣孙计数：嗣孙N（嗣祖关系，不重挂树）
-	AdoptSunList      []ChuiZhuSon    `json:"adopt_sun_list"`          // 承嗣孙列表（名 + id + 关系 id/稳定键）
-	AdoptRelID        int64           `json:"adopt_rel_id,omitempty"`  // 本人这段出继/入继/嗣孙对应的 member_adoptions.id
-	AdoptRelKey       string          `json:"adopt_rel_key,omitempty"` // 本人这段过继关系的稳定键
-	UID               string          `json:"uid"`                     // 渲染用唯一键（出繼副本與本人同 id）
-	OutCopy           bool            `json:"out_copy"`                // 生父欄的「出繼」副本：只寫一句出繼說明
-	Generation        int64           `json:"generation"`              // 世代（书页版摊平分页数据时用）
-	FatherID          int64           `json:"father_id"`               // 实际挂靠父（过继调整后；书页版建树用）
-	LineageSide       string          `json:"lineage_side"`            // 兼容字段：兼祧子女归属（生父/嗣父）
-	LineageAdoptionID int64           `json:"lineage_adoption_id"`     // 兼祧子女按房归属（0=本房，>0=member_adoptions.id）
+	ID                     int64           `json:"id"`
+	Name                   string          `json:"name"`
+	Rel                    string          `json:"rel"` // 關係格：長子/次子/三子…（父僅一子作「子」）
+	Rank                   string          `json:"rank"`
+	Zihao                  string          `json:"zihao"`
+	BirthDeath             string          `json:"birth_death"`
+	BirthDeathShort        string          `json:"birth_death_short"`          // 圖上生卒簡式（只到年）
+	BirthDeathNoDeath      string          `json:"birth_death_no_death"`       // 垂珠「显示卒年」关时行传用：只生年，无卒年/寿数
+	BirthDeathShortNoDeath string          `json:"birth_death_short_no_death"` // 同上，图上简式
+	Spouse                 string          `json:"spouse"`
+	Burial                 string          `json:"burial"`
+	Children               string          `json:"children"`     // 生子N
+	Sons                   []ChuiZhuSon    `json:"sons"`         // 诸子（名 + id，供图上列名/跳转）
+	Bio                    string          `json:"bio"`          // 生平展示文本（行传用；与 /members 的 biography 同口径）
+	Biography              string          `json:"biography"`    // 生平展示文本（与 /members 的 biography 同字段名，供各视图统一读取）
+	Spouses                []ChuiZhuSpouse `json:"spouses"`      // 行传中配偶各占一列
+	Span                   int             `json:"span"`         // 横向宽度权重（页内叶子数）
+	NoHeir                 int             `json:"no_heir"`      // 无嗣
+	LostContact            int             `json:"lost_contact"` // 迁居外地失联
+	BirthKnown             bool            `json:"birth_known"`
+	DeathKnown             bool            `json:"death_known"`
+	BurialKnown            bool            `json:"burial_known"`
+	BirthStr               string          `json:"birth_str"`               // 已格式化生（如「生雍正十年…」），未詳為空
+	DeathStr               string          `json:"death_str"`               // 已格式化殊（如「殊民國十年」），未詳為空
+	Adopt                  string          `json:"adopt"`                   // 出繼/入繼/養子/嗣孫 說明（嗣父、養父、嗣祖）
+	AdoptSons              string          `json:"adopt_sons"`              // 本人是嗣父/養父/嗣祖：嗣子某某、養子某某、嗣孫某某
+	AdoptChildren          string          `json:"adopt_children"`          // 承嗣子计数：嗣子N／养子N
+	AdoptSonList           []ChuiZhuSon    `json:"adopt_son_list"`          // 承嗣子列表（名 + id + 关系 id/稳定键）
+	AdoptSunChildren       string          `json:"adopt_sun_children"`      // 承嗣孙计数：嗣孙N（嗣祖关系，不重挂树）
+	AdoptSunList           []ChuiZhuSon    `json:"adopt_sun_list"`          // 承嗣孙列表（名 + id + 关系 id/稳定键）
+	AdoptRelID             int64           `json:"adopt_rel_id,omitempty"`  // 本人这段出继/入继/嗣孙对应的 member_adoptions.id
+	AdoptRelKey            string          `json:"adopt_rel_key,omitempty"` // 本人这段过继关系的稳定键
+	UID                    string          `json:"uid"`                     // 渲染用唯一键（出繼副本與本人同 id）
+	OutCopy                bool            `json:"out_copy"`                // 生父欄的「出繼」副本：只寫一句出繼說明
+	Generation             int64           `json:"generation"`              // 世代（书页版摊平分页数据时用）
+	FatherID               int64           `json:"father_id"`               // 实际挂靠父（过继调整后；书页版建树用）
+	LineageSide            string          `json:"lineage_side"`            // 兼容字段：兼祧子女归属（生父/嗣父）
+	LineageAdoptionID      int64           `json:"lineage_adoption_id"`     // 兼祧子女按房归属（0=本房，>0=member_adoptions.id）
 }
 
 // ChuiZhuSon 垂珠体图上「生子N」下要列的某个儿子
@@ -820,6 +823,10 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 					s.death, s.deathLunar, s.deathGanzhi, s.deathEra, s.deathHour, s.deathCal, dateDisplayMode),
 					lifespanFromYears(s.birth, s.death), s.bio),
 				s.burial),
+			BirthDeathNoDeath: spouseBirthDeath(
+				formatBirthDeathCN(s.birth, s.birthLunar, s.birthGanzhi, s.birthEra, s.birthHour, s.birthCal,
+					"", "", "", "", "", "", dateDisplayMode),
+				s.burial),
 			Bio:          stripBurialClause(s.bio, s.burial),
 			SonInLawType: s.sonInLawType,
 		})
@@ -843,35 +850,46 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 		BirthDeath: birthDeathWithAge(formatBirthDeathCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra, n.birthHour, n.birthCal,
 			n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.deathHour, n.deathCal, dateDisplayMode),
 			memberLifespanYears(n.lifespan, n.birth, n.death), n.bio),
-		BirthDeathShort:  formatBirthDeathShort(n.birth, n.birthEra, n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.birthCal, n.deathCal, dateDisplayMode),
-		Spouse:           formatSpouseOld(n.spouses, int(n.gender)),
-		Burial:           formatBurial(n.burial),
-		Children:         formatChildren(len(bioSons)),
-		AdoptChildren:    adoptChildrenLabel,
-		AdoptSonList:     adoptSons,
-		AdoptSunChildren: adoptSunChildrenLabel,
-		AdoptSunList:     adoptSunList,
-		Sons:             sons,
-		Bio:              n.bio,
-		Biography:        n.bio,
-		Spouses:          spouses,
-		Span:             n.span,
-		NoHeir:           n.noHeir,
-		LostContact:      n.lostContact,
-		BirthKnown:       n.birth != "",
-		DeathKnown:       n.death != "",
-		BurialKnown:      n.burial != "",
-		BirthStr:         birthOnlyCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra, n.birthHour, n.birthCal, dateDisplayMode),
-		DeathStr:         deathOnlyCN(n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.deathHour, n.deathCal, dateDisplayMode),
+		BirthDeathShort: formatBirthDeathShort(n.birth, n.birthEra, n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.birthCal, n.deathCal, dateDisplayMode),
+		BirthDeathNoDeath: formatBirthDeathCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra, n.birthHour, n.birthCal,
+			"", "", "", "", "", "", dateDisplayMode),
+		BirthDeathShortNoDeath: formatBirthDeathShort(n.birth, n.birthEra, "", "", "", "", n.birthCal, "", dateDisplayMode),
+		Spouse:                 formatSpouseOld(n.spouses, int(n.gender)),
+		Burial:                 formatBurial(n.burial),
+		Children:               formatChildren(len(bioSons)),
+		AdoptChildren:          adoptChildrenLabel,
+		AdoptSonList:           adoptSons,
+		AdoptSunChildren:       adoptSunChildrenLabel,
+		AdoptSunList:           adoptSunList,
+		Sons:                   sons,
+		Bio:                    n.bio,
+		Biography:              n.bio,
+		Spouses:                spouses,
+		Span:                   n.span,
+		NoHeir:                 n.noHeir,
+		LostContact:            n.lostContact,
+		BirthKnown:             n.birth != "",
+		DeathKnown:             n.death != "",
+		BurialKnown:            n.burial != "",
+		BirthStr:               birthOnlyCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra, n.birthHour, n.birthCal, dateDisplayMode),
+		DeathStr:               deathOnlyCN(n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.deathHour, n.deathCal, dateDisplayMode),
 	}
 }
 
-// 行傳配偶列名：王氏 / 某氏
+// 行傳配偶列名：王氏 / 某氏（「配偶名稱」关时用；surname 空但 name 全名时推出姓，
+// 否则开关关了仍显示全名、看起来无效；复姓按复姓表取前两字）
 func chuiZhuSpouseName(s chuiZhuSpouse) string {
-	if s.surname != "" {
-		return s.surname + "氏"
+	if strings.TrimSpace(s.surname) != "" {
+		return strings.TrimSpace(s.surname) + "氏"
 	}
-	return s.name
+	name := strings.TrimSpace(s.name)
+	if name == "" || name == "氏" || strings.HasSuffix(name, "氏") {
+		return name
+	}
+	if surname, _, ok := SplitCompoundSurname(name); ok {
+		return surname + "氏"
+	}
+	return string([]rune(name)[0]) + "氏"
 }
 
 // 行傳配偶本人的名字：王秀兰 / 公孙大娘。
@@ -1320,10 +1338,8 @@ func formatSpouse(spouses []Spouse) string {
 		if mark != "" {
 			mark = "（" + mark + "）"
 		}
-		if s.Surname != "" {
-			parts = append(parts, label+s.Surname+"氏"+mark)
-		} else if s.Name != "" {
-			parts = append(parts, label+s.Name+mark)
+		if disp := chuiZhuSpouseName(chuiZhuSpouse{surname: s.Surname, givenName: s.GivenName, name: s.Name}); disp != "" {
+			parts = append(parts, label+disp+mark)
 		}
 	}
 	return strings.Join(parts, "")

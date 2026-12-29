@@ -275,6 +275,7 @@ import { lostContactText, memberKnown, NO_HEIR_TRAD } from '../utils/memberFlags
 import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { daughterSpouseLabel } from '../utils/sonInLaw'
+import { spouseDisplayName } from '../utils/spouseDisplay'
 import { lineageParentId } from '../utils/lineage'
 import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife, decorateRuzhuiHang } from '../utils/ruzhui'
 import { compareSiblings } from '../utils/rank'
@@ -319,6 +320,9 @@ const members = computed(() =>
 const sourceMap = ref({})   // memberId → 資料來源腳注（'据：…；…'；無來源則無此鍵）
 const familyName = ref('')
 const surname = ref('')
+const ruzhuiHangOn = ref(true) // 入赘挂岳父开关（后台设置，默认开）
+const spouseShowName = ref(false) // 谱书配偶名稱（服务器设置，默认关=王氏）
+const compoundSurnames = ref([])
 const tanghao = ref('')
 const xiuci = ref('重修')   // 修次：封面「歲次…X」用（服务器设置）
 // 封面書名自適應：4 字用原設計 56px，更長按比例縮小，保證不溢出封面框
@@ -996,13 +1000,13 @@ const people = computed(() => {
       const children = [...node.sons, ...node.daughters].map(c => fullName(c))
       // tag = 女儿配偶的「入赘 / 女婿」显示（未标=女婿；子女随父/母与此无关，仅谱书用字）
       const spouses = (node.spouses || []).map(s => ({
-        name: fullName(s), mark: spouseMaritalMark(s),
+        name: spouseDisplayName(s, spouseShowName.value, compoundSurnames.value), mark: spouseMaritalMark(s),
         tag: Number(node.gender) === 2 ? daughterSpouseLabel(s) : '', children: []
       }))
       // 入赘者无配偶条目、子女的生母是本谱女性 → 把推断出的妻补进配偶列（子女随她显示）
       if (!spouses.length && children.length && isRuzhui(node)) {
         const w = ruzhuiWife(node, list)
-        if (w) spouses.push({ name: fullName(w), mark: '', tag: '', children: [] })
+        if (w) spouses.push({ name: spouseDisplayName(w, spouseShowName.value, compoundSurnames.value), mark: '', tag: '', children: [] })
       }
       if (children.length) {
         if (spouses.length) spouses[0].children = children
@@ -1375,6 +1379,9 @@ async function load() {
     junwang.value = fs.junwang || ''
     zuji.value = fs.zuji || ''
     xiuci.value = fs.xiuci || '重修'   // 修次（服务器设置，默认「重修」）
+    ruzhuiHangOn.value = fs.ruzhui_hang_father_in_law !== false // 入赘挂岳父（默认开）
+    spouseShowName.value = !!fs.spouse_show_name
+    compoundSurnames.value = fs.compound_surnames || []
   } catch (e) { /* ignore */ }
   // 谱头文化：谱序/凡例/祖训/族规 + 字辈派语
   try {

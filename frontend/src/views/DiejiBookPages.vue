@@ -78,6 +78,7 @@ import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { spouseTypeText } from '../utils/sonInLaw'
+import { spouseDisplayName } from '../utils/spouseDisplay'
 import { lineageParentId } from '../utils/lineage'
 import { compareSiblings } from '../utils/rank'
 import { groupChildrenByMother, motherGroupIndex as motherGroupIndexOf, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
@@ -91,6 +92,7 @@ const props = defineProps({
   compact: { type: Boolean, default: true },     // 保留给宿主（本版式已是固定「一档一段」）
   pageNoBase: { type: Number, default: 1 },      // 页码顺接宿主正文
   spouseShowName: { type: Boolean, default: false },  // 谱书「配偶名稱」开关：true = 配偶列写本人姓名
+  compoundSurnames: { type: Array, default: () => [] }, // 复姓表（无姓字段时推出传统写法）
   inferMother: { type: Boolean, default: null },  // 无母归正配（null = 读全局设置 mother_default；默认关，不改老外观）
   highlightPage: { type: [Number, String], default: null }   // 目录点击后要高亮的页码
 })
@@ -138,11 +140,8 @@ const nm = m => m.name || ((m.surname || '') + (m.given_name || '')) || '（无�
 // 配偶列文案：默认（关）= 与改动前逐字一致（name → 姓+名 → 氏）。
 // 开 = 配偶本人姓名；老谱数据只写「王氏」（name 以「氏」结尾、given_name 是闺名）时拼成「王秀兰」。
 function spouseBookName(sp) {
-  if (!props.spouseShowName) return sp.name || ((sp.surname || '') + (sp.given_name || '')) || '氏'
-  const raw = String(sp.name || '').trim()
-  const full = String((sp.surname || '') + (sp.given_name || '')).trim()
-  if (/氏$/.test(raw) && full && full !== raw) return full
-  return raw || full || '氏'
+  // 统一口径（utils/spouseDisplay）：关 = 王氏（全名无姓字段也推出姓），开 = 本人姓名
+  return spouseDisplayName(sp, props.spouseShowName, props.compoundSurnames)
 }
 const cnNum = (n) => {
   const CN = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十']
