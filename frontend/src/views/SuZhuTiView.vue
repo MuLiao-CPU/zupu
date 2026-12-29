@@ -220,6 +220,7 @@
         <template v-for="(sh, si) in sheets" :key="'s' + si">
         <div v-if="si === wushiPos && showWushi && sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
           <DiejiBookPages embedded :compact="true" :tanghao="tanghao" :spouse-show-name="spouseShowName"
+                              :compound-surnames="compoundSurnames" :show-birth-death="showBirthDeath"
                               :infer-mother="motherDefault"
                               :page-no-base="wushiStartPage" :highlight-page="highlightPageNo"
                               @pages="wushiCount = $event" />
@@ -538,6 +539,7 @@
         <!-- 世系圖（五世一提）排在最後一章時，插在 sheets 之後 -->
         <div v-if="showWushi && sheets.length && wushiPos >= sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
           <DiejiBookPages embedded :compact="true" :tanghao="tanghao" :spouse-show-name="spouseShowName"
+                              :compound-surnames="compoundSurnames" :show-birth-death="showBirthDeath"
                               :infer-mother="motherDefault"
                               :page-no-base="wushiStartPage" :highlight-page="highlightPageNo"
                               @pages="wushiCount = $event" />
@@ -592,6 +594,8 @@ import { fetchShrineGrave } from '../utils/shrineGrave'
 import EventsPage from '../components/book/EventsPage.vue'
 import TcyText from '../components/TcyText.vue'
 import { sliceVerticalText } from '../utils/verticalText'
+import { parseSwitchValue, saveShowBirthDeath, syncShowBirthDeath } from '../utils/birthDeathSetting'
+import { renumberSheetsForWushi } from '../utils/wushiRenumber'
 
 // 條首小字「某公第幾子」→ 固定兩段：{ f: 父名＋公, r: 行第 }（缓存，模板每格只解析一次）
 const relPartCache = new Map()
@@ -2127,12 +2131,14 @@ async function loadAll() {
     tanghao.value = (b.data && b.data.tanghao) || ''
     xiuci.value = (b.data && b.data.xiuci) || '重修'   // 修次（服务器设置，默认「重修」）
     // 譜書配偶顯示名稱（服务器设置，默认关；旧库没有该键 → false，行为不变）
-    spouseShowName.value = !!(b.data && b.data.spouse_show_name)
-    showBirthDeath.value = !(b.data && b.data.chuizhu_show_death_year === false)
-    showFivefu.value = !(b.data && b.data.chuizhu_show_fivefu === false)
-    showChart.value = !(b.data && b.data.chuizhu_show_chart === false)
-    showWushi.value = !(b.data && b.data.chuizhu_show_wushi === false)
-    showBio.value = !(b.data && b.data.chuizhu_show_bio === false)
+    // 开关值布尔/字符串（"1"/"0"）都认（parseSwitchValue）；生卒同步进共享状态，
+    // 切到牒记/树图时 BirthDeathSwitch 读到的就是这里的最新值（问题3）
+    spouseShowName.value = parseSwitchValue(b.data && b.data.spouse_show_name, false)
+    showBirthDeath.value = syncShowBirthDeath(parseSwitchValue(b.data && b.data.chuizhu_show_death_year, true))
+    showFivefu.value = parseSwitchValue(b.data && b.data.chuizhu_show_fivefu, true)
+    showChart.value = parseSwitchValue(b.data && b.data.chuizhu_show_chart, true)
+    showWushi.value = parseSwitchValue(b.data && b.data.chuizhu_show_wushi, true)
+    showBio.value = parseSwitchValue(b.data && b.data.chuizhu_show_bio, true)
     compoundSurnames.value = (b.data && b.data.compound_surnames) || []
     motherDefault.value = !!(b.data && b.data.mother_default)
     // 內封面標題（服务器设置）：空串 = 用預設 coverTitle（舊版沒有這個鍵 → 也是空串，行為不變）
@@ -2167,8 +2173,7 @@ async function loadAll() {
   }
 }
 
-// 世系圖佔幾頁是子組件排完才回報的：回報數變了、或開關切換 → 重排一次，讓後面的章節頁碼順延
-let reorderRebuildLock = false
+// 世系圖佔幾頁是子組件排完才回報的：回報數變了、或開關切換 → 原地重排頁碼，讓後面的章節頁碼順延
 // 縮放後紙頁高度變了 → 更新懶加載占位頁高度（否則縮放後占位頁與真實頁高度不一致）
 watch(zoomScale, async () => {
   await nextTick()
@@ -2179,13 +2184,16 @@ watch(zoomScale, async () => {
   }
 })
 watch([wushiCount, showWushi], () => {
-  if (reorderRebuildLock || !sheets.value.length) return
+  if (!sheets.value.length) return // 其它重排进行中：buildSheets 会按最新开关/页数算页码
   const used = showWushi.value ? wushiCount.value : 0
-  // 重排时子组件会短暂卸载/重挂，会先报 0 再报真实页数 → 忽略这个 0，避免无限重排
+  // 子组件重挂时会先报 0 再报真实页数 → 忽略这个 0，避免页码先塌后涨
   if (used === 0 && showWushi.value && wushiPagesUsed.value > 0) return
   if (used === wushiPagesUsed.value) return
-  reorderRebuildLock = true
-  Promise.resolve(rebuildAfterReorder()).finally(() => { reorderRebuildLock = false })
+  // 只原地重排页码（utils/wushiRenumber），不清空 sheets：旧做法 rebuild 会把
+  // 世系圖子组件卸载、重挂后重新取数，开关开启迟迟不见世系圖（问题2）
+  bioPageMap.value = renumberSheetsForWushi(sheets.value, wushiPos.value, used)
+  wushiStartPage.value = wushiPos.value + 1
+  wushiPagesUsed.value = used
 })
 
 // 裝訂邊會擠窄版心 → 重新量測分頁（先清空讓量測區重出，再分頁；並重跑量測與溢出校正）
@@ -2430,18 +2438,22 @@ async function onSpouseShowNameChange(v) {
     await api.put('/settings/family-surname', { spouse_show_name: on })
     ElMessage.success(on ? '譜書配偶已顯示本人姓名' : '譜書配偶已恢復「王氏」寫法')
   } catch (e) {
+    spouseShowName.value = !on // 保存失败回滚，不留界面与服务器不一致
     ElMessage.error('配偶名稱設定保存失敗：' + (e?.response?.data?.error || e?.message || e))
   }
   await rebuildAfterReorder()
 }
 
-// 垂珠「生卒」开关：切换 → 存服务器（键沿用 chuizhu_show_death_year）+ 立即重排（图简式/行传/配偶格/失联标注同口径，打印/PDF 随之）
+// 垂珠「生卒」开关：切换 → 经共享保存（sync 进全视图状态，切视图同口径）+ 立即重排
+// （图简式/行传/配偶格/失联标注同口径，打印/PDF 随之）
 async function onShowBirthDeathChange(v) {
   const on = !!v
   try {
-    await api.put('/settings/family-surname', { chuizhu_show_death_year: on })
+    await saveShowBirthDeath(on)
     ElMessage.success(on ? '垂珠已显示生卒' : '垂珠已隐藏生卒（生年卒年都不显示）')
   } catch (e) {
+    showBirthDeath.value = !on
+    syncShowBirthDeath(!on)
     ElMessage.error('生卒开关设定保存失败：' + (e?.response?.data?.error || e?.message || e))
   }
   await rebuildAfterReorder()
@@ -2449,15 +2461,22 @@ async function onShowBirthDeathChange(v) {
 
 // 垂珠板块开关（五服圖/五世一圖/世系圖/行傳）：切换 → 存服务器 + 立即重排
 // （关后不生成该板块，目录页码由 sheets 模型重算；打印/PDF 同口径）
+// 世系圖例外：不整书重排——子组件靠 v-if 挂载/卸载、页码靠 watch 原地重排，
+// 整书重排清空 sheets 会把它刚挂上又卸载、重新取数，开启迟迟不见（问题2）。
 async function onSectionSwitch(key, v, label) {
   const on = !!v
+  const refOf = {
+    chuizhu_show_fivefu: showFivefu, chuizhu_show_chart: showChart,
+    chuizhu_show_wushi: showWushi, chuizhu_show_bio: showBio
+  }[key]
   try {
     await api.put('/settings/family-surname', { [key]: on })
     ElMessage.success(on ? `垂珠已显示${label}` : `垂珠已隐藏${label}（不生成该板块）`)
   } catch (e) {
+    if (refOf) refOf.value = !on // 保存失败回滚开关（世系圖 watch 随之把页码排回去）
     ElMessage.error(label + '开关设定保存失败：' + (e?.response?.data?.error || e?.message || e))
   }
-  await rebuildAfterReorder()
+  if (key !== 'chuizhu_show_wushi') await rebuildAfterReorder()
 }
 
 // 無母歸正配：切換 → 存伺服器（全域設定，其他世系視圖刷新後同樣生效）；世系圖子組件靠 prop 即時重排。

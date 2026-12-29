@@ -84,6 +84,7 @@ import { dedupeMembersById, safeParentOf, safeSubtreeIds, bookLayoutErrorText } 
 import { compareSiblings } from '../utils/rank'
 import { groupChildrenByMother, motherGroupIndex as motherGroupIndexOf, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
 import BookPageChrome from './BookPageChrome.vue'
+import { loadShowBirthDeath, showBirthDeathState } from '../utils/birthDeathSetting'
 
 const emit = defineEmits(['pages'])
 const props = defineProps({
@@ -95,6 +96,7 @@ const props = defineProps({
   spouseShowName: { type: Boolean, default: false },  // 谱书「配偶名稱」开关：true = 配偶列写本人姓名
   compoundSurnames: { type: Array, default: () => [] }, // 复姓表（无姓字段时推出传统写法）
   inferMother: { type: Boolean, default: null },  // 无母归正配（null = 读全局设置 mother_default；默认关，不改老外观）
+  showBirthDeath: { type: Boolean, default: null }, // 生卒开关（null = 读全视图共享状态；关 = 失联标注不写生殁失考）
   highlightPage: { type: [Number, String], default: null }   // 目录点击后要高亮的页码
 })
 const rootRef = ref(null)
@@ -104,6 +106,7 @@ const loadErr = ref('')
 const loading = ref(false)
 const inferMotherLocal = ref(false)
 const inferMother = computed(() => (props.inferMother === null ? inferMotherLocal.value : !!props.inferMother))
+const showBirthDeath = computed(() => (props.showBirthDeath === null ? showBirthDeathState.value : !!props.showBirthDeath))
 
 /* ===== 纸张几何：1 SVG 单位 = 1 纸面 px =====
    .page 1587×1123 −页边 9×2 −外框(1+5)×2 −书芯边框 3×2 −书耳 44 = 1507 × 1087 */
@@ -163,7 +166,8 @@ function rankChars(m) {
 function markCols(m, hasKids) {
   let mark = ''
   if (m.direct_ancestor) mark = '直系祖先'
-  else if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false)
+  // 生卒开关关时失联标注也不写生殁失考（与垂珠 lostTxt 同口径）
+  else if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false, !showBirthDeath.value, !showBirthDeath.value)
   else if (m.adopt_father_id) mark = adoptInMark(m, lineageParentId(m) > 0)
   else if (hasZu(m)) mark = zuMark(m)
   else if (isRuzhui(m)) mark = ruzhuiMark(m)
@@ -846,6 +850,7 @@ onMounted(async () => {
       .then(({ data }) => { inferMotherLocal.value = !!(data && data.mother_default) })
       .catch(() => {})
   }
+  if (props.showBirthDeath === null) loadShowBirthDeath()
   try {
     if (Array.isArray(props.membersIn) && props.membersIn.length) {
       members.value = props.membersIn

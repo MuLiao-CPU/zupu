@@ -67,6 +67,7 @@ import { lineageParentId } from '../utils/lineage'
 import { dedupeMembersById, safeParentOf, safeSubtreeIds, bookLayoutErrorText } from '../utils/bookLayoutSafe'
 import { compareSiblings } from '../utils/rank'
 import BookPageChrome from './BookPageChrome.vue'
+import { loadShowBirthDeath, parseSwitchValue, showBirthDeathState } from '../utils/birthDeathSetting'
 
 defineProps({ tanghao: { type: String, default: '族譜' } })
 const members = ref([])
@@ -131,7 +132,8 @@ function rankChars(m) {
 function markCols(m, hasKids) {
   let mark = ''
   if (m.direct_ancestor) mark = '直系祖先'
-  else if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false)
+  // 生卒开关关时失联标注也不写生殁失考（与垂珠/世系圖同口径）
+  else if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false, !showBirthDeathState.value, !showBirthDeathState.value)
   else if (m.adopt_father_id) mark = adoptInMark(m, lineageParentId(m) > 0)
   else if (hasZu(m)) mark = zuMark(m)
   else if (isRuzhui(m)) mark = ruzhuiMark(m)
@@ -420,8 +422,9 @@ function goBack() {
 }
 
 onMounted(async () => {
+  loadShowBirthDeath()
   api.get('/settings/family-surname')
-    .then(({ data }) => { ruzhuiHangOn.value = !data || data.ruzhui_hang_father_in_law !== false; spouseShowName.value = !!(data && data.spouse_show_name); compoundSurnames.value = (data && data.compound_surnames) || [] })
+    .then(({ data }) => { ruzhuiHangOn.value = !data || data.ruzhui_hang_father_in_law !== false; spouseShowName.value = parseSwitchValue(data && data.spouse_show_name, false); compoundSurnames.value = (data && data.compound_surnames) || [] })
     .catch(() => {})
   try {
     const { data } = await api.get('/members/with-spouses')
