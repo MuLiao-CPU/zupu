@@ -18,9 +18,7 @@
       <el-checkbox :model-value="branchCtx.includeChildren" size="small"
                    @change="onIncludeChildrenChange">含下级</el-checkbox>
 
-      <el-input v-model="kw" placeholder="搜索姓名/字号" clearable size="small" style="width: 170px"
-                @keyup.enter="doSearch" />
-      <el-button size="small" @click="doSearch">定位</el-button>
+      <MemberSearchLocate :members="members" :branches="branchCtx.branches" width="170px" size="small" button-type="" @select="locateMember" />
 
       <el-button size="small" @click="zoomOut">－</el-button>
       <el-button size="small" @click="resetView">重置</el-button>
@@ -184,10 +182,11 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, shallowRef, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import MemberSearchLocate from '../components/MemberSearchLocate.vue'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { daughterSpouseLabel } from '../utils/sonInLaw'
@@ -252,8 +251,7 @@ const printVolume = computed(() => {
   const b = branchCtx.branches.find(x => x.id === id)
   return (b ? b.name : `房支 #${id}`) + (branchCtx.includeChildren ? '（含下级）' : '')
 })
-const migrations = ref([])      // 迁徙记录（用于「迁」标记：member_ids 含该成员即标）
-const kw = ref('')
+const migrations = shallowRef([])      // 迁徙记录（用于「迁」标记：member_ids 含该成员即标）
 const wrap = ref(null)
 const svg = ref(null)
 const zoom = ref(1)
@@ -1361,15 +1359,12 @@ function onPointerUp(e) {
 }
 function onPointerCancel(e) { pointers.delete(e.pointerId) }
 
-function doSearch() {
+// 搜索定位：候选下拉点选（或唯一候选回车/定位）才进来，同名不再取第一个乱选
+function locateMember(hit) {
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
-  const k = kw.value.trim()
-  if (!k) return
-  const hit = (members.value || []).find(m =>
-    nameOf(m).includes(k) || String(m.zi || '').includes(k) || String(m.hao || '').includes(k))
-  if (!hit) { ElMessage.warning('未找到匹配成员'); return }
+  if (!hit) return
   const n = nodes.value.find(x => x.id === hit.id)
-  if (!n) return
+  if (!n) { ElMessage.warning('该成员在当前筛选下未显示，无法定位'); return }
   const vw = wrap.value.clientWidth || 1
   const vh = wrap.value.clientHeight || 1
   zoom.value = Math.min(Math.max(zoom.value, 1.2), 2)

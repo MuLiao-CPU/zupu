@@ -3,6 +3,7 @@
     <div class="toolbar">
       <el-input v-model="search" placeholder="搜索姓名/字号" clearable style="width: 220px" @keyup.enter="doSearch" />
       <el-button type="primary" @click="doSearch">定位</el-button>
+      <MemberSearchLocate :members="visibleMembers" :all-members="members" :branches="branches" width="220px" @select="locateMember" />
       <el-button @click="zoomIn">放大</el-button>
       <el-button @click="zoomOut">缩小</el-button>
       <el-button @click="resetZoom">重置</el-button>
@@ -270,6 +271,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, extraMotherLinePlan, isFosterLineGroup, linePortX, sortSpousesByOrder, crossedTextBottom } from '../utils/spouseGroups'
+import MemberSearchLocate from '../components/MemberSearchLocate.vue'
 import { spouseMaritalMark, spouseStatusLabel, spouseOrderNo } from '../utils/spouseStatus'
 import { spouseDisplayType, spouseTypeText } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
@@ -1680,6 +1682,19 @@ function doSearch() {
     // 用统一的居中函数，避免 pan.y 漏乘 zoom 导致第一次点击错位、要点两下。
     centerOnPoint(node.x, node.y + AVATAR / 2)
   }
+}
+
+// 搜索定位：候选下拉点选（或唯一候选回车/定位）才进来，同名不再取第一个乱选
+function locateMember(target) {
+  // 手机端：先让搜索框失焦收起键盘，避免键盘弹出压缩可视区导致定位偏、键盘收起后 resize 重置
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
+  if (!target) return
+  const node = (nodes.value.find(n => n.id === target.id && !n._adoptOut && !n._adoptCopy) || nodes.value.find(n => n.id === target.id))
+  if (node) {
+    // 定位：放大并把对应人物居中（不再直接打开资料卡）。
+    // 用统一的居中函数，避免 pan.y 漏乘 zoom 导致第一次点击错位、要点两下。
+    centerOnPoint(node.x, node.y + AVATAR / 2)
+  } else ElMessage.warning('该成员在当前筛选下未显示，无法定位')
 }
 
 // 把内容坐标点 (cx,cy) 居中到可视区并放大；zoom 与 pan 同步计算，保证一次到位

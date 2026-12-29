@@ -2,8 +2,7 @@
   <div class="susi-tree">
     <div class="toolbar">
       <span class="serif title">蘇式垂絲圖</span>
-      <el-input v-model="search" placeholder="搜索姓名/字号" clearable style="width: 200px" @keyup.enter="doSearch" />
-      <el-button type="primary" @click="doSearch">定位</el-button>
+      <MemberSearchLocate :members="visibleMembers" :all-members="members" :branches="branches" width="200px" @select="locateMember" />
       <el-button @click="zoomIn">放大</el-button>
       <el-button @click="zoomOut">缩小</el-button>
       <el-button @click="resetView">重置</el-button>
@@ -208,6 +207,7 @@ import { ref, reactive, computed, onMounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import MemberSearchLocate from '../components/MemberSearchLocate.vue'
 import BiographyPopup from '../components/BiographyPopup.vue'
 import { exportHighResPng, exportVectorSvg, exportPrintPDF, exportInfiniteCanvasPdf, infiniteCanvasPdfMessage } from '../utils/treeExport'
 import PrintExportDialog from '../components/PrintExportDialog.vue'
@@ -239,7 +239,6 @@ const branches = ref([])
 const branchFilter = ref('all') // 'all' | 'unassigned' | 数字
 const recordFilter = ref('all') // 'all' | '内纪' | '外纪'
 const includeDaughters = ref(false)
-const search = ref('')
 const wrap = ref(null)
 const svg = ref(null)
 const zoom = ref(1)
@@ -953,17 +952,13 @@ function showMember(n) {
   dialogVisible.value = true
 }
 
-function doSearch() {
+// 搜索定位：候选下拉点选（或唯一候选回车/定位）才进来，同名不再取第一个乱选
+function locateMember(target) {
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
-  const kw = search.value.trim()
-  if (!kw) return
-  const target = visibleMembers.value.find(m => {
-    const name = m.name || ((m.surname || '') + (m.given_name || ''))
-    return name.includes(kw) || m.zi?.includes(kw) || m.hao?.includes(kw)
-  })
-  if (!target) { ElMessage.warning('未找到匹配成员'); return }
+  if (!target) return
   const node = (layoutNodes.value.find(n => n.id === target.id && !n._adoptOut && !n._adoptCopy) || layoutNodes.value.find(n => n.id === target.id))
   if (node) centerOnPoint(node.x + NODE_W / 2, node.y + NODE_H / 2)
+  else ElMessage.warning('该成员在当前筛选下未显示，无法定位')
 }
 
 let lockPoint = null
