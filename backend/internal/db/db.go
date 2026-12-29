@@ -810,12 +810,22 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	database.Exec(`UPDATE branches SET path = CAST(id AS TEXT) WHERE path IS NULL OR path = ''`)
 	database.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_branches_parent_name ON branches(parent_id, name)`)
 
-	// 房支数据迁移：从旧 members.branch 文本去重生成 branches，并回填 branch_id
-	database.Exec(`INSERT OR IGNORE INTO branches (name, sort_order)
-		SELECT DISTINCT TRIM(branch), 0 FROM members WHERE branch IS NOT NULL AND TRIM(branch) <> ''`)
-	database.Exec(`UPDATE members SET branch_id = COALESCE((SELECT b.id FROM branches b WHERE b.name = TRIM(members.branch)), 0)`)
-	// 归一化：把已归属房支的成员 branch 文本对齐为房支规范名（去掉旧数据的首尾空格）
-	database.Exec(`UPDATE members SET branch = (SELECT b.name FROM branches b WHERE b.id = members.branch_id) WHERE branch_id > 0`)
+	// 房支数据迁移：从旧 members.branch 文本去重生成 branches，并回填 branch_id。
+	// 层级化后同名房支可存在于不同上级下，成员 branch 文本多为短名：
+	// 任意层级已有同名房支时绝不新建顶层副本；回填只补 branch_id=0 且
+	// 短名唯一匹配者，绝不覆盖已有的有效 branch_id（否则二层成员会被
+	// 按短名搬到新建的一层同名房支）。已搬走的数据不在此自动搬回。
+	database.Exec(`INSERT INTO branches (name, sort_order)
+		SELECT DISTINCT TRIM(m.branch), 0 FROM members m
+		WHERE m.branch IS NOT NULL AND TRIM(m.branch) <> ''
+		  AND NOT EXISTS (SELECT 1 FROM branches b WHERE b.name = TRIM(m.branch))`)
+	database.Exec(`UPDATE members SET branch_id = (SELECT b.id FROM branches b WHERE b.name = TRIM(members.branch))
+		WHERE COALESCE(branch_id, 0) = 0
+		  AND branch IS NOT NULL AND TRIM(branch) <> ''
+		  AND (SELECT COUNT(*) FROM branches b WHERE b.name = TRIM(members.branch)) = 1`)
+	// 归一化：branch 文本与所属房支同名时去掉首尾空格；文本与房支名不一致时不动
+	database.Exec(`UPDATE members SET branch = (SELECT b.name FROM branches b WHERE b.id = members.branch_id)
+		WHERE branch_id > 0 AND TRIM(COALESCE(branch, '')) = (SELECT b.name FROM branches b WHERE b.id = members.branch_id)`)
 
 	// 性别修复（一次性幂等）：旧版「传代树」把「女」写成了 gender=0（应为 2），
 	// 这些成员在别的页面显示成「男」、统计里男女都漏算 → 统一修正为 2=女。
