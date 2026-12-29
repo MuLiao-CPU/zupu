@@ -130,6 +130,8 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE TABLE IF NOT EXISTS spouses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     member_id INT NOT NULL,
+    -- 本人若同时是族内成员（上门女婿/族内女儿等），指向其 members 记录；0=谱外配偶/未认定
+    linked_member_id INT DEFAULT 0,
     surname VARCHAR(16) DEFAULT '',
     given_name VARCHAR(64) DEFAULT '',
     name VARCHAR(64) NOT NULL,
@@ -681,6 +683,9 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	// 把每个成员的配偶婚次统一重编 1..N；只修正与名分规则冲突的旧编号
 	// （例如旧版允许继配排第 1 任、正配排第 2 任 → 正配回到第 1）。
 	normalizeSpouseOrder(database)
+
+	// 配偶↔成员关联：只建索引，不启动回填改老数据；读取时按互证规则归一。
+	database.Exec(`CREATE INDEX IF NOT EXISTS idx_spouses_linked ON spouses (linked_member_id)`)
 
 	// 注意：曾经有过一次性迁移（settings.birth_calendar_migrated）把全库
 	// birth_calendar/death_calendar 的 ''/solar 统一改成 lunar；这会擅自改写属主的既有库，

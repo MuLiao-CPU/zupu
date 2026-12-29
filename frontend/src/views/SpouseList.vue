@@ -2,8 +2,13 @@
   <div class="spouse-list">
     <h2 class="serif page-title">配偶资料</h2>
 
+    <div class="toolbar">
+      <el-button :type="onlyDeceased ? 'primary' : ''" @click="onlyDeceased = !onlyDeceased">已故（已逝）</el-button>
+      <span class="count">{{ shownSpouses.length }} / {{ spouses.length }} 人</span>
+    </div>
+
     <div class="table-responsive">
-    <el-table :data="spouses" border stripe v-loading="loading">
+    <el-table :data="shownSpouses" border stripe v-loading="loading">
       <el-table-column prop="id" label="ID" width="60" />
       <el-table-column label="姓名" width="120">
         <template #default="s">
@@ -46,14 +51,19 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import api from '../api'
 import { formatLifeDates } from '../utils/dateFormat'
 import { spouseStatusLabel } from '../utils/spouseStatus'
 import { spouseDisplayType } from '../utils/sonInLaw'
+import { isDeceased } from '../utils/deceased'
 
 const loading = ref(false)
 const spouses = ref([])
+// 「已故（已逝）」快捷筛选：一键只看已故，再按取消
+const onlyDeceased = ref(false)
+const shownSpouses = computed(() =>
+  onlyDeceased.value ? spouses.value.filter(s => isDeceased(s)) : spouses.value)
 const allMembers = ref([])
 
 async function load() {
@@ -96,6 +106,8 @@ onMounted(load)
 
 <style scoped>
 .page-title { font-size: 20px; margin-bottom: 16px; }
+.toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.count { color: #909399; font-size: 13px; }
 .era { color: #8c5a3c; font-size: 12px; margin-left: 4px; }
 .member-link { color: #3a3226; text-decoration: none; }
 .member-link:hover { color: #8c5a3c; text-decoration: underline; }

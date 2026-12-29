@@ -39,7 +39,7 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
 		death_gregorian, death_lunar, death_ganzhi, death_era,
 		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'),
-		COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,'')
+		COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,''), COALESCE(linked_member_id,0)
 		FROM spouses ORDER BY member_id, ` + spouseOrderColumns); spErr == nil {
 		for spRows.Next() {
 			var s Spouse
@@ -48,12 +48,17 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 				&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra,
 				&s.BirthHour, &s.DeathHour, &s.DeathCalendar,
 				&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
-				&s.MaritalStatus, &s.SortOrder, &s.SonInLawType) == nil {
+				&s.MaritalStatus, &s.SortOrder, &s.SonInLawType, &s.LinkedMemberID) == nil {
 				s.fillMaritalDerived()
 				allSpouses[s.MemberID] = append(allSpouses[s.MemberID], s)
 			}
 		}
 		spRows.Close()
+	}
+
+	// 配偶关联成员读时归一（不写库）
+	for mid := range allSpouses {
+		normalizeSpouseLinks(h.DB, allSpouses[mid])
 	}
 
 	members := []MemberWithSpouseList{}

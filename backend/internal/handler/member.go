@@ -878,6 +878,8 @@ func (h *MemberHandler) applyDelete(id int64, changedBy int, changedByName strin
 	}
 	// 级联删除配偶
 	h.DB.Exec(`DELETE FROM spouses WHERE member_id = ?`, id)
+	// 本人作为配偶被关联的记录（对侧配偶行）：清掉悬空关联，避免指向已删成员
+	h.DB.Exec(`UPDATE spouses SET linked_member_id = 0 WHERE linked_member_id = ?`, id)
 	// 级联删除资料来源（成员页区块，独立子表；不留孤儿行）
 	h.DB.Exec(`DELETE FROM member_sources WHERE member_id = ?`, id)
 	// 级联删除附件（含物理文件）
