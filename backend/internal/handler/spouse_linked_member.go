@@ -28,6 +28,20 @@ type spouseChild struct {
 	FatherID       int64  `json:"father_id"`
 	MotherID       int64  `json:"mother_id"`
 	MotherSpouseID int64  `json:"mother_spouse_id"`
+	// 归属口径：explicit=生母记录明确指向本配偶/关联成员；
+	// inferred=未记生母、按所属成员唯一配偶推定（单配偶家庭）。
+	Attribution string `json:"attribution"`
+}
+
+// spouseRelationPerson 配偶页关联关系中的一个人（配偶成员/公婆/岳父母）。
+// Kind=member 跳成员页，Kind=spouse 跳配偶页（母亲只有配偶记录时）。
+type spouseRelationPerson struct {
+	ID         int64  `json:"id"`
+	Kind       string `json:"kind"`  // member / spouse
+	Label      string `json:"label"` // 丈夫/妻子/公公/婆婆/岳父/岳母…
+	Name       string `json:"name"`
+	Gender     int    `json:"gender"`
+	Generation int    `json:"generation"`
 }
 
 // spouseDetailResponse GET /api/spouses/:id 的响应：配偶记录本身（含
@@ -40,6 +54,12 @@ type spouseDetailResponse struct {
 	Gender           int           `json:"gender"`             // 关联成员性别（1 男 / 2 女，0 = 未认定）
 	FilledFields     []string      `json:"filled_fields"`      // 用成员记录补齐显示的字段
 	Children         []spouseChild `json:"children"`           // 该配偶与所属成员的子女
+	// 关联关系：谱外配偶本人只有姓名，关系全靠这几项撑起页面——
+	// 配偶成员（丈夫/妻子）、其父母（公婆/岳父母），均可跳转。
+	OwnerMember  *spouseRelationPerson  `json:"owner_member"`  // 所属成员（丈夫/妻子）
+	OwnerParents []spouseRelationPerson `json:"owner_parents"` // 所属成员的父母
+	// 所属成员多位配偶时未记生母的子女：不硬分给某一位，单列待核定。
+	ChildrenMotherUnrecorded []spouseChild `json:"children_mother_unrecorded"`
 }
 
 // normalizeSpouseLinks 读取归一：把互证推导的关联成员填进响应（不写库）。
@@ -162,17 +182,41 @@ func fillSpouseFromMember(s *Spouse, m *Member, rawBirthCal, rawDeathCal string)
 	return filled
 }
 
-// spouseChildrenOf 该配偶与所属成员的子女：
-//   - mother_spouse_id = 本配偶（普通谱外配偶的既有口径）；
-//   - 认定关联成员时，父母为「所属成员 + 关联成员」组合的子女（生父/生母
-//     指向成员记录的情形）；
-//   - 认定关联成员时，mother_spouse_id 指向关联成员名下那条互为配偶记录
-//     （姓名 = 所属成员）的子女（子女只挂了对侧配偶记录的情形）。
-func spouseChildrenOf(db *sql.DB, s *Spouse, ownerName string, linkedID int64) []spouseChild {
+// spouseChildrenOf 该配偶与所属成员的子女，返回（归本配偶的子女，
+// 生母未记待核定的子女）。归属口径：
+//   - explicit：mother_spouse_id = 本配偶；或认定关联成员时父母为
+//     「所属成员 + 关联成员」组合、或 mother_spouse_id 指向对侧互为
+//     配偶记录（子女只挂了对侧记录的情形）。
+//   - inferred：所属成员只有本配偶一位配偶、子女未记生母（生父为
+//     所属成员，或生母为所属成员而生父未记）→ 按唯一配偶推定归本
+//     配偶，标注 attribution=inferred 不冒充明记。启动/导入回填后
+//     前一种情形已写入 mother_spouse_id 转为 explicit，此处兜底
+//     回填前与生母为成员、无父配偶字段可写的情形。
+//   - 所属成员多位配偶且子女未记生母 → 不硬分，单列 unrecorded。
+func spouseChildrenOf(db *sql.DB, s *Spouse, ownerName string, linkedID int64) ([]spouseChild, []spouseChild) {
 	children := []spouseChild{}
-	q := `SELECT id, surname, given_name, name, gender, generation,
+	unrecorded := []spouseChild{}
+	seen := map[int64]bool{}
+	scan := func(q string, args []interface{}, attribution string, dst *[]spouseChild) {
+		rows, err := db.Query(q, args...)
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var ch spouseChild
+			if err := rows.Scan(&ch.ID, &ch.Surname, &ch.GivenName, &ch.Name, &ch.Gender, &ch.Generation,
+				&ch.FatherID, &ch.MotherID, &ch.MotherSpouseID); err == nil && !seen[ch.ID] {
+				seen[ch.ID] = true
+				ch.Attribution = attribution
+				*dst = append(*dst, ch)
+			}
+		}
+	}
+	const cols = `SELECT id, surname, given_name, name, gender, generation,
 		COALESCE(father_id,0), COALESCE(mother_id,0), COALESCE(mother_spouse_id,0)
-		FROM members WHERE mother_spouse_id = ?`
+		FROM members WHERE `
+	q := cols + `mother_spouse_id = ?`
 	args := []interface{}{s.ID}
 	if linkedID > 0 {
 		q += ` OR (father_id = ? AND mother_id = ?) OR (father_id = ? AND mother_id = ?)
@@ -180,18 +224,85 @@ func spouseChildrenOf(db *sql.DB, s *Spouse, ownerName string, linkedID int64) [
 				WHERE member_id = ? AND (name = ? OR surname || given_name = ?))`
 		args = append(args, s.MemberID, linkedID, linkedID, s.MemberID, linkedID, ownerName, ownerName)
 	}
-	q += ` ORDER BY gender DESC, id`
-	rows, err := db.Query(q, args...)
-	if err != nil {
-		return children
+	scan(q+` ORDER BY gender DESC, id`, args, "explicit", &children)
+
+	// 所属成员配偶数决定未记生母子女的去向：唯一配偶推定归本配偶，
+	// 多位配偶单列待核定（每位配偶页都可见，但明确标注未归属）。
+	var spouseCount int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM spouses WHERE member_id = ?`, s.MemberID).Scan(&spouseCount)
+	// 两查：生父为所属成员未记生母；生母为所属成员未记生父。
+	queries := []struct {
+		q    string
+		args []interface{}
+	}{
+		{cols + `father_id = ? AND COALESCE(mother_id,0) = 0 AND COALESCE(mother_spouse_id,0) = 0
+			ORDER BY gender DESC, id`, []interface{}{s.MemberID}},
+		{cols + `mother_id = ? AND COALESCE(father_id,0) = 0 AND COALESCE(mother_spouse_id,0) = 0
+			ORDER BY gender DESC, id`, []interface{}{s.MemberID}},
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var ch spouseChild
-		if err := rows.Scan(&ch.ID, &ch.Surname, &ch.GivenName, &ch.Name, &ch.Gender, &ch.Generation,
-			&ch.FatherID, &ch.MotherID, &ch.MotherSpouseID); err == nil {
-			children = append(children, ch)
+	for _, qu := range queries {
+		if spouseCount == 1 {
+			scan(qu.q, qu.args, "inferred", &children)
+		} else if spouseCount > 1 {
+			scan(qu.q, qu.args, "unrecorded", &unrecorded)
 		}
 	}
-	return children
+	return children, unrecorded
+}
+
+// spouseOwnerRelations 配偶页关联关系：所属成员（丈夫/妻子）与其父母
+// （公公/婆婆或岳父/岳母）。谱外配偶本人字段多为空，页面靠关系立住；
+// 母亲只有配偶记录时 Kind=spouse 跳配偶页，不造假成员。
+func spouseOwnerRelations(db *sql.DB, s *Spouse) (*spouseRelationPerson, []spouseRelationPerson) {
+	var name, surname, givenName string
+	var gender, generation int
+	var fatherID, motherID, motherSpouseID int64
+	err := db.QueryRow(`SELECT COALESCE(name,''), COALESCE(surname,''), COALESCE(given_name,''),
+		COALESCE(gender,0), COALESCE(generation,0),
+		COALESCE(father_id,0), COALESCE(mother_id,0), COALESCE(mother_spouse_id,0)
+		FROM members WHERE id = ?`, s.MemberID).
+		Scan(&name, &surname, &givenName, &gender, &generation, &fatherID, &motherID, &motherSpouseID)
+	if err != nil {
+		return nil, []spouseRelationPerson{}
+	}
+	ownerLabel, fatherLabel, motherLabel := "配偶", "配偶之父", "配偶之母"
+	switch gender {
+	case 1: // 所属成员是丈夫，本配偶是妻子
+		ownerLabel, fatherLabel, motherLabel = "丈夫", "公公", "婆婆"
+	case 2: // 所属成员是妻子，本配偶是丈夫（上门女婿等）
+		ownerLabel, fatherLabel, motherLabel = "妻子", "岳父", "岳母"
+	}
+	owner := &spouseRelationPerson{
+		ID: s.MemberID, Kind: "member", Label: ownerLabel,
+		Name: personName(name, surname, givenName), Gender: gender, Generation: generation,
+	}
+	parents := []spouseRelationPerson{}
+	loadMember := func(id int64, label string) {
+		var n, sn, gn string
+		var g, gen int
+		if db.QueryRow(`SELECT COALESCE(name,''), COALESCE(surname,''), COALESCE(given_name,''),
+			COALESCE(gender,0), COALESCE(generation,0) FROM members WHERE id = ?`, id).
+			Scan(&n, &sn, &gn, &g, &gen) == nil {
+			parents = append(parents, spouseRelationPerson{
+				ID: id, Kind: "member", Label: label,
+				Name: personName(n, sn, gn), Gender: g, Generation: gen,
+			})
+		}
+	}
+	if fatherID > 0 {
+		loadMember(fatherID, fatherLabel)
+	}
+	if motherID > 0 {
+		loadMember(motherID, motherLabel)
+	} else if motherSpouseID > 0 {
+		var n, sn, gn string
+		if db.QueryRow(`SELECT COALESCE(name,''), COALESCE(surname,''), COALESCE(given_name,'')
+			FROM spouses WHERE id = ?`, motherSpouseID).Scan(&n, &sn, &gn) == nil {
+			parents = append(parents, spouseRelationPerson{
+				ID: motherSpouseID, Kind: "spouse", Label: motherLabel,
+				Name: personName(n, sn, gn),
+			})
+		}
+	}
+	return owner, parents
 }

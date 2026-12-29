@@ -32,6 +32,9 @@
           <router-link :to="`/member/${s.row.member_id}`" class="member-link">{{ getMemberName(s.row.member_id) }}</router-link>
         </template>
       </el-table-column>
+      <el-table-column label="子女" width="70" align="center">
+        <template #default="s">{{ s.row.children_count || 0 }}</template>
+      </el-table-column>
       <el-table-column prop="family" label="家世" width="120" />
       <el-table-column label="生卒" min-width="180">
         <template #default="s">

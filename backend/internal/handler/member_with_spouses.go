@@ -107,6 +107,23 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 	bioSpouseSet := bioSpouseFlagSet(h.DB)
 	bioTexts := memberBioTextMap(h.DB)
 	parentGenders := memberGenderMap(h.DB) // 父母字段规范化（father_id 指向女性 → 按生母返回）
+	// 配偶子女数（配偶资料列表页）：展平全部配偶一次填充，再按 id 写回
+	{
+		flat := []Spouse{}
+		for _, sps := range allSpouses {
+			flat = append(flat, sps...)
+		}
+		fillSpouseChildrenCounts(h.DB, flat)
+		countByID := map[int64]int{}
+		for _, sp := range flat {
+			countByID[sp.ID] = sp.ChildrenCount
+		}
+		for i := range members {
+			for j := range members[i].Spouses {
+				members[i].Spouses[j].ChildrenCount = countByID[members[i].Spouses[j].ID]
+			}
+		}
+	}
 	for i := range members {
 		applyParentRefFix(&members[i].Member, parentGenders)
 		// 生平统一：有 member_bio_entries 用聚合文本，没有则保留 members.biography 原值

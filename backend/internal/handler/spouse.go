@@ -61,7 +61,8 @@ type Spouse struct {
 	DNAHaploid     string `json:"dna_haploid"`
 	DNADiploid     string `json:"dna_diploid"`
 	DNAMito        string `json:"dna_mito"`
-	HasBio         bool   `json:"has_bio"` // 是否有名人传记
+	HasBio         bool   `json:"has_bio"`                  // 是否有名人传记
+	ChildrenCount  int    `json:"children_count,omitempty"` // 子女数（配偶列表页显示，GetAll 填充）
 }
 
 // SpouseHandler 配偶处理器
@@ -135,7 +136,59 @@ func (h *SpouseHandler) GetAll(c *gin.Context) {
 		return
 	}
 	normalizeSpouseLinks(h.DB, list)
+	fillSpouseChildrenCounts(h.DB, list)
 	c.JSON(http.StatusOK, list)
+}
+
+// fillSpouseChildrenCounts 子女数（配偶列表页显示关联关系），查询时推导不写库：
+// 生母配偶记录指向本配偶、关联成员（读时归一）为生母/与所属成员为父母组合，
+// 或所属成员仅一位配偶且子女未记生母时按唯一配偶推定。
+// 调用前 list 应已 normalizeSpouseLinks。
+func fillSpouseChildrenCounts(db *sql.DB, list []Spouse) {
+	if len(list) == 0 {
+		return
+	}
+	spouseCountByOwner := map[int64]int{}
+	if rows, err := db.Query(`SELECT member_id, COUNT(*) FROM spouses GROUP BY member_id`); err == nil {
+		for rows.Next() {
+			var mid int64
+			var n int
+			if rows.Scan(&mid, &n) == nil {
+				spouseCountByOwner[mid] = n
+			}
+		}
+		rows.Close()
+	}
+	type child struct{ fatherID, motherID, motherSpouseID int64 }
+	children := []child{}
+	if rows, err := db.Query(`SELECT COALESCE(father_id,0), COALESCE(mother_id,0), COALESCE(mother_spouse_id,0) FROM members`); err == nil {
+		for rows.Next() {
+			var ch child
+			if rows.Scan(&ch.fatherID, &ch.motherID, &ch.motherSpouseID) == nil {
+				children = append(children, ch)
+			}
+		}
+		rows.Close()
+	}
+	for i := range list {
+		s := &list[i]
+		n := 0
+		for _, ch := range children {
+			switch {
+			case ch.motherSpouseID == s.ID && s.ID > 0:
+				n++
+			case s.LinkedMemberID > 0 && ch.motherID == s.LinkedMemberID:
+				n++
+			case s.LinkedMemberID > 0 && ch.fatherID == s.LinkedMemberID && ch.motherID == s.MemberID:
+				n++
+			case ch.motherID == 0 && ch.motherSpouseID == 0 && ch.fatherID == s.MemberID && spouseCountByOwner[s.MemberID] == 1:
+				n++
+			case ch.motherID == s.MemberID && ch.fatherID == 0 && spouseCountByOwner[s.MemberID] == 1:
+				n++
+			}
+		}
+		s.ChildrenCount = n
+	}
 }
 
 // Get 获取单个配偶（详情页用：含关联族内成员识别、空字段补齐与子女，见 spouse_linked_member.go）
@@ -172,7 +225,8 @@ func (h *SpouseHandler) Get(c *gin.Context) {
 			FROM spouses WHERE id = ?`, s.ID).Scan(&rawBirthCal, &rawDeathCal)
 		resp.FilledFields = fillSpouseFromMember(&resp.Spouse, linked, rawBirthCal, rawDeathCal)
 	}
-	resp.Children = spouseChildrenOf(h.DB, &resp.Spouse, ownerName, resp.LinkedMemberID)
+	resp.Children, resp.ChildrenMotherUnrecorded = spouseChildrenOf(h.DB, &resp.Spouse, ownerName, resp.LinkedMemberID)
+	resp.OwnerMember, resp.OwnerParents = spouseOwnerRelations(h.DB, &resp.Spouse)
 	// 补齐后再算生肖/婚姻状态（成员记录的卒年补进来后应能推断丧偶）
 	resp.Zodiac = zodiacOf(resp.BirthGregorian, resp.BirthLunar)
 	resp.fillMaritalDerived()
