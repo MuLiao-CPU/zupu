@@ -168,3 +168,20 @@ test('字辈派语起始世代随树传递：13 世起欣字辈不按第 1 代�
   assert.match(html, /gen: i \+ zbStart\(\)/)
   assert.doesNotMatch(html, /zb(?:List|Rows|X)?\[(?:g|gen|genInfo)\.gen - 1\]|zb(?:Rows|X)\[g - 1\]/)
 })
+
+test('字辈警告只认字辈字段：名字首字撞未来派语不误报，字段填错才报', () => {
+  const members = [
+    M({ id: 1, name: '张德海', generation: 14, generation_word: '' }),
+    M({ id: 2, name: '张泰元', generation: 14, generation_word: '润' }),
+    M({ id: 3, name: '张明辉', generation: 14, generation_word: '洪' })
+  ]
+  const gw = [{ words_array: JSON.stringify(['欣', '润', '洪']), start_generation: 13 }]
+  const tree = buildZupuTree(members, gw, '张氏族谱', '内纪', 'all', [])
+  assert.equal(find(tree.children, 'm1').gw, '', '字辈字段为空随节点传递')
+  assert.equal(find(tree.children, 'm2').gw, '润')
+  assert.equal(find(tree.children, 'm3').gw, '洪', '字段填错原样传递供页面提示')
+  const html = readFileSync(new URL('../public/zupu-test/index.html', import.meta.url), 'utf8')
+  assert.match(html, /const gw = String\(n\.gw \|\| ''\)\.trim\(\)/)
+  assert.doesNotMatch(html, /else \{ e\.conflict = zm\.gen/)
+  assert.match(html, /dbConflict/, '记录世代与世系不一致提示保留')
+})

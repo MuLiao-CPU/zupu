@@ -119,6 +119,7 @@ export function memberToNode(m, adoptSonsByFather) {
     death: yearOf(m.death_gregorian),
     note: m.biography_raw ?? m.biography ?? '',
     zi: m.zi || '',
+    gw: String(m.generation_word || '').trim(),
     hao: m.hao || '',
     expanded: true,
     lineage_adoption_id: Number(m.lineage_adoption_id) || 0,
@@ -486,7 +487,7 @@ export function planTree(tree, existing, minGen = 1) {
 // 其余任何差异才是真编辑。
 const DEFAULT_DROP = {
   expanded: undefined, gender: '', heir: '', heirColor: '', zhi: false,
-  zi: '', hao: '', rank: '', birth: '', death: '', note: ''
+  zi: '', hao: '', rank: '', birth: '', death: '', note: '', gw: ''
 }
 function normalizeValue(v) {
   if (Array.isArray(v)) return v.map(normalizeValue)

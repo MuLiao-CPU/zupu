@@ -142,7 +142,7 @@ body{
   font-style:normal;font-size:9px;color:#8fa0b5;
   background:#e3ebf2;border-radius:3px;padding:0 3px;margin-right:4px;vertical-align:1px;
 }
-/* 世代角标（卡片最左侧）：灰=按世系/族谱世代（权威）；蓝=无父系时按字辈字参考；橙⚠=字辈与世系不一致（仍按世系显示） */
+/* 世代角标（卡片最左侧）：灰=按世系/族谱世代（权威）；蓝=无父系时按字辈字参考；橙⚠=字辈字段与本代派语不一致（仍按世系显示） */
 .node-label .gen{
   display:inline-block;margin-right:7px;padding:0 6px;
   background:#eef2f7;border:1px solid #dbe3ec;border-radius:5px;
@@ -865,7 +865,7 @@ html{touch-action:manipulation}
       <tr><td>蓝色角标 / 橙色角标</td><td>出生年（<b>无排行时</b>自动排长幼）/ 排行称谓（最左为长；<b>有排行时以排行为准</b>）</td></tr>
       <tr><td>灰色世代角标</td><td>世代按<b>世系（父→子）</b>或族谱记录的世代推算（权威，灰色即使名字没用字辈字也照常显示）</td></tr>
       <tr><td>蓝色世代角标</td><td>没有父系世代信息时，才按<b>名字首字</b>（名首）的字辈字推算（仅供参考，不作权威）</td></tr>
-      <tr><td>橙色 <b>⚠</b> 世代角标</td><td>字辈与世系不一致：仍按<b>世系</b>显示，只提示、不改世代数据（悬停看说明）</td></tr>
+      <tr><td>橙色 <b>⚠</b> 世代角标</td><td>字辈字段与本代派语不一致（名字未用本代字辈不提示）：仍按<b>世系</b>显示，只提示、不改世代数据（悬停看说明）</td></tr>
       <tr><td>视图 ▾ 谱书竖排（古法）</td><td>世代成行、名字竖书（右→左）、行左标世数；导出图同款排版</td></tr>
       <tr><td>视图 ▾ 显示设置</td><td>世代基准（对齐谱书世数，如勤=23世填13）/ 配偶谱式（丁嘉→丁氏嘉）/ 姓氏周开关 / 世数用汉字</td></tr>
       <tr><td><kbd>▸ N</kbd></td><td>此支已折叠 N 位后代，点击展开</td></tr>
@@ -1388,14 +1388,21 @@ function computeGenerations(){
       enforce(c, e ? e.gen : null);
     });
   })(treeData, null);
-  /* ⑤ 冲突只记录、只提示：名字字辈与世系世代不一致时不改世代 */
+  /* ⑤ 冲突只记录、只提示：仅当成员「字辈」字段明确填写且与本代派语冲突时提示。
+     本人名字未用本代字辈是常态，名字首字恰好撞上其他世代派语字（如德海的德）
+     不是填错，绝不误报 ⚠。 */
   (function conflicts(n){
     if (isMember(n)){
       const e = map.get(n.id);
-      const zm = matchOf(n.name);
-      if (e && zm){
-        if (zm.gen === e.gen) e.zi = e.zi || zm.zi;
-        else { e.conflict = zm.gen; e.conflictZi = zm.zi; }
+      const gw = String(n.gw || '').trim();
+      if (e && gw){
+        const ziOfGen = ziAtGen(e.gen, zb);
+        if (ziOfGen && gw === ziOfGen) e.zi = e.zi || gw;
+        else if (ziOfGen) {
+          const idx = zb.indexOf(gw);
+          e.conflict = idx >= 0 ? idx + zbStart() : e.gen;
+          e.conflictZi = gw;
+        }
       }
     }
     if (n.children) n.children.forEach(conflicts);
@@ -1426,7 +1433,7 @@ function genTitle(g, n, parent){
   }
   const usedOwnZi = g.src === 'match' || (g.zi && ziOfGen && g.zi === ziOfGen);
   if (!usedOwnZi && ziOfGen && g.conflict == null) s += '（本人名字未用本代字辈「' + ziOfGen + '」）';
-  if (g.conflict != null) s += '　⚠ 字辈与世系不一致：名字含字辈「' + g.conflictZi + '」本应属' + genLabel(g.conflict) + '，已按世系显示（仅提示，不改世代）';
+  if (g.conflict != null) s += '　⚠ 字辈与世系不一致：字辈字段填「' + g.conflictZi + '」与本代派语不一致（该字属' + genLabel(g.conflict) + '），已按世系显示（仅提示，不改世代）';
   if (g.dbConflict != null) s += '　⚠ 族谱记录世代为 ' + g.dbConflict + '，与世系推算不一致（显示按世系，未改库）';
   return s;
 }
@@ -1664,7 +1671,7 @@ function render(){
     ).join('') + (meta ? '<span class="meta">' + esc(meta) + '</span>' : '');
     label.title = [displayName(n), fullDatesLine(n), meta, '双击备注行可编辑生卒年与备注'].filter(Boolean).join('\n');
 
-    /* 世代角标（最左侧）：灰=按世系/族谱世代（权威）；蓝=无父系时按字辈字参考；⚠=字辈与世系不一致 */
+    /* 世代角标（最左侧）：灰=按世系/族谱世代（权威）；蓝=无父系时按字辈字参考；⚠=字辈字段与本代派语不一致 */
     const genInfo = GENS.get(n.id);
     if (genInfo && n.id !== 'root'){
       const zbList = Array.isArray(treeData.zibei) ? treeData.zibei : [];
