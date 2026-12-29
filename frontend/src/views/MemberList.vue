@@ -7,6 +7,12 @@
         <el-option v-for="b in flatBranchOptions" :key="b.id" :label="b.label" :value="b.id" />
       </el-select>
       <el-checkbox v-model="branchCtx.includeChildren">含下级</el-checkbox>
+      <el-select v-model="genFilter" clearable placeholder="只看第几世" class="gen-filter">
+        <el-option v-for="g in generationOptions" :key="g" :value="g" :label="`第${g}世`" />
+      </el-select>
+      <el-select v-model="wordFilter" clearable placeholder="只看字辈" class="word-filter">
+        <el-option v-for="w in wordOptions" :key="w" :value="w" :label="`${w}字辈`" />
+      </el-select>
       <el-button type="primary" @click="load">查询</el-button>
       <el-button v-if="canRollback()" @click="openExport">导出</el-button>
       <el-button v-if="canRollback()" @click="importVisible = true">导入</el-button>
@@ -99,7 +105,7 @@
         <el-form-item label="导出范围">
           <el-radio-group v-model="exportForm.scope" class="export-scope">
             <el-radio value="branch">当前房支：{{ currentBranchLabel }}</el-radio>
-            <el-radio value="filter">当前筛选（房支 + 关键词「{{ kw || '无' }}」）</el-radio>
+            <el-radio value="filter">当前筛选（房支 + 关键词「{{ kw || '无' }}」{{ genFilter ? ` + 第${genFilter}世` : '' }}{{ wordFilter ? ` + ${wordFilter}字辈` : '' }}{{ (genFilter || wordFilter) ? '，导出不含世/辈筛选' : '' }}）</el-radio>
             <el-radio value="all">全部成员（不受房支限制）</el-radio>
           </el-radio-group>
         </el-form-item>
@@ -162,13 +168,33 @@ const allowForeignSurname = ref(false)
 const compoundSurnames = ref([])
 const branches = ref([])
 const flatBranchOptions = computed(() => buildFlatOptions())
+// 「只看第几世 / 字辈」筛选：选项取自现有成员去重，与关键词、房支叠加；清空=全部
+const genFilter = ref(null)
+const wordFilter = ref('')
+const generationOptions = computed(() =>
+  [...new Set(members.value.map(m => Number(m.generation)).filter(g => g > 0))].sort((a, b) => a - b))
+const wordOptions = computed(() => {
+  const minGen = new Map()
+  for (const m of members.value) {
+    const w = String(m.generation_word || '').trim()
+    if (!w) continue
+    const g = Number(m.generation) || 9999
+    if (!minGen.has(w) || g < minGen.get(w)) minGen.set(w, g)
+  }
+  return [...minGen.keys()].sort((a, b) => minGen.get(a) - minGen.get(b) || a.localeCompare(b, 'zh'))
+})
 // 关键词过滤（姓名/字/号/字辈/籍贯/现居地/曾用名）；「当前筛选」导出用的就是这份结果
+// （导出接口只认关键词，世/辈筛选不进导出，见 exportCount 说明）
 const shownMembers = computed(() => {
   const q = (kw.value || '').trim()
-  if (!q) return members.value
-  return members.value.filter(m => [
-    m.name, m.zi, m.hao, m.generation_word, m.native_place, m.current_place, m.former_name
-  ].some(v => String(v || '').includes(q)))
+  return members.value.filter(m => {
+    if (genFilter.value && Number(m.generation) !== genFilter.value) return false
+    if (wordFilter.value && String(m.generation_word || '').trim() !== wordFilter.value) return false
+    if (!q) return true
+    return [
+      m.name, m.zi, m.hao, m.generation_word, m.native_place, m.current_place, m.former_name
+    ].some(v => String(v || '').includes(q))
+  })
 })
 // 疑似入赘（赘婿）未标入赘：男 + 无生父 + 子女母亲为本谱女性 + clan_type 未标入赘（见 utils/ruzhui.js）
 const ruzhuiSuspectSet = computed(() => ruzhuiSuspectIds(members.value))
@@ -722,7 +748,15 @@ const currentBranchLabel = computed(() => {
 })
 const exportCount = computed(() => {
   if (exportForm.scope === 'all') return members.value.length
-  if (exportForm.scope === 'filter') return shownMembers.value.length
+  if (exportForm.scope === 'filter') {
+    if (!genFilter.value && !wordFilter.value) return shownMembers.value.length
+    // 导出接口只认房支+关键词，世/辈筛选不进导出：计数按导出实际口径算
+    const q = (kw.value || '').trim()
+    if (!q) return members.value.length
+    return members.value.filter(m => [
+      m.name, m.zi, m.hao, m.generation_word, m.native_place, m.current_place, m.former_name
+    ].some(v => String(v || '').includes(q))).length
+  }
   return members.value.length
 })
 
@@ -789,6 +823,8 @@ onMounted(() => {
 .table-responsive { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .search-input { max-width: 240px; width: 100%; }
 .branch-filter { width: 160px; }
+.gen-filter { width: 130px; }
+.word-filter { width: 130px; }
 .hz-inline { display: flex; align-items: center; gap: 4px; width: 100%; }
 .export-scope { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .export-tips { margin: 4px 0 0; padding-left: 18px; line-height: 1.8; font-size: 13px; }
