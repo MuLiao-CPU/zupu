@@ -6,8 +6,14 @@
            工具列只留這一個入口，綁定仍是原有的 v-model（xiuci / tanghao），預覽即時生效。 -->
       <el-button size="small" class="no-print" @click="customOpen = true">✏️ 自定義</el-button>
 
-            <span class="toolbar-group"><span class="hint">世系圖</span>
-      <el-switch v-model="showWushi" size="small" class="no-print" /></span>
+            <span class="toolbar-group"><span class="hint">五服圖</span>
+      <el-switch v-model="showFivefu" size="small" class="no-print" @change="v => onSectionSwitch('chuizhu_show_fivefu', v, '五服圖')" /></span>
+      <span class="toolbar-group"><span class="hint">五世一圖</span>
+      <el-switch v-model="showChart" size="small" class="no-print" @change="v => onSectionSwitch('chuizhu_show_chart', v, '五世一圖')" /></span>
+      <span class="toolbar-group"><span class="hint">世系圖</span>
+      <el-switch v-model="showWushi" size="small" class="no-print" @change="v => onSectionSwitch('chuizhu_show_wushi', v, '世系圖')" /></span>
+      <span class="toolbar-group"><span class="hint">行傳</span>
+      <el-switch v-model="showBio" size="small" class="no-print" @change="v => onSectionSwitch('chuizhu_show_bio', v, '行傳')" /></span>
       <span class="toolbar-group"><span class="hint">目錄排序</span>
       <el-switch v-model="tocEditing" size="small" class="no-print" /></span>
       <span class="toolbar-group"><span class="hint">配偶名稱</span>
@@ -803,6 +809,9 @@ const zoomScale = computed(() => effPct.value / 100)
 const renderCount = ref(3)
 const sheetH = ref(1123)
 const exportOpen = ref(false)
+const showFivefu = ref(true)   // 五服圖板块开关（服务器 chuizhu_show_fivefu，默认开；关=不生成、目录页码重算）
+const showChart = ref(true)    // 五世一圖板块开关（服务器 chuizhu_show_chart，默认开）
+const showBio = ref(true)      // 行傳板块开关（服务器 chuizhu_show_bio，默认开）
 const showWushi = ref(true)    // 五世一提（緊湊）版塊：工具列開關。2026-11-24 版式重做达标后默认开（属主发布 1.4.1.1124.6）
 const wushiCount = ref(0)     // 五世一提書頁數（由書頁版組件排版後回報）
 const wushiStartPage = ref(1)  // 世系圖起始頁（由章節順序算出，不再固定放最後）
@@ -1779,7 +1788,7 @@ function buildSheets() {
 
   // 五服圖（服制圖）：譜頭文化之後、五世一圖之前 —— 整頁一幅 SVG 矢量圖，不依賴成員量測，
   // 固定佔一頁（進目錄、佔正文頁碼；其後各頁頁碼自動順延）。
-  model.push({ kind: 'fivefu', pageNo: pageNo++ })
+  if (showFivefu.value) model.push({ kind: 'fivefu', pageNo: pageNo++ })
 
   // 家族大事记（谱头文化/五服之后、祠宇/五世之前）
   for (const ep of eventPages.value) model.push({ kind: 'events', pageNo: pageNo++, items: ep.items, part: ep.part, total: ep.total })
@@ -1790,7 +1799,7 @@ function buildSheets() {
 
   const mr = root.querySelector('.measure .part.right > .members')
   const ml = root.querySelector('.measure .part.left > .members')
-  if (mr && ml) {
+  if (showChart.value && mr && ml) {
     // 成员字号加大后，行内容易顶到纸右缘/被裁：按实测宽度再留 12% 余量，
     // 每行少放 1~2 人，宁多翻页，不裁字、不越界。
     const CHART_FIT = 0.98   // 原来留 12% 余量，导致右半明明有空位却排不进人
@@ -1888,7 +1897,7 @@ function buildSheets() {
     cur.units += 1
   })
   halves.push(cur)
-  for (let i = 0; i < halves.length; i += 2) {
+  for (let i = 0; showBio.value && i < halves.length; i += 2) {
     const r = halves[i]
     const l = halves[i + 1] || { cells: [], units: 0 }
     const pno = pageNo++
@@ -2120,6 +2129,10 @@ async function loadAll() {
     // 譜書配偶顯示名稱（服务器设置，默认关；旧库没有该键 → false，行为不变）
     spouseShowName.value = !!(b.data && b.data.spouse_show_name)
     showBirthDeath.value = !(b.data && b.data.chuizhu_show_death_year === false)
+    showFivefu.value = !(b.data && b.data.chuizhu_show_fivefu === false)
+    showChart.value = !(b.data && b.data.chuizhu_show_chart === false)
+    showWushi.value = !(b.data && b.data.chuizhu_show_wushi === false)
+    showBio.value = !(b.data && b.data.chuizhu_show_bio === false)
     compoundSurnames.value = (b.data && b.data.compound_surnames) || []
     motherDefault.value = !!(b.data && b.data.mother_default)
     // 內封面標題（服务器设置）：空串 = 用預設 coverTitle（舊版沒有這個鍵 → 也是空串，行為不變）
@@ -2430,6 +2443,19 @@ async function onShowBirthDeathChange(v) {
     ElMessage.success(on ? '垂珠已显示生卒' : '垂珠已隐藏生卒（生年卒年都不显示）')
   } catch (e) {
     ElMessage.error('生卒开关设定保存失败：' + (e?.response?.data?.error || e?.message || e))
+  }
+  await rebuildAfterReorder()
+}
+
+// 垂珠板块开关（五服圖/五世一圖/世系圖/行傳）：切换 → 存服务器 + 立即重排
+// （关后不生成该板块，目录页码由 sheets 模型重算；打印/PDF 同口径）
+async function onSectionSwitch(key, v, label) {
+  const on = !!v
+  try {
+    await api.put('/settings/family-surname', { [key]: on })
+    ElMessage.success(on ? `垂珠已显示${label}` : `垂珠已隐藏${label}（不生成该板块）`)
+  } catch (e) {
+    ElMessage.error(label + '开关设定保存失败：' + (e?.response?.data?.error || e?.message || e))
   }
   await rebuildAfterReorder()
 }

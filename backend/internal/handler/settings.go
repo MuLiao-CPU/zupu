@@ -565,6 +565,10 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	var chuizhuShowDaughters string
 	var spouseShowName string
 	var chuizhuShowDeathYear string
+	var chuizhuShowFivefu string
+	var chuizhuShowChart string
+	var chuizhuShowWushi string
+	var chuizhuShowBio string
 	var motherDefault string
 	var dateDisplayMode string
 	var xiuci, titleWithXiuci string
@@ -591,6 +595,14 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'spouse_show_name'), '0')`).Scan(&spouseShowName)
 	// 苏氏垂珠体生卒开关（键沿用 chuizhu_show_death_year）：默认开，关时生年卒年都不显示
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_death_year'), '1')`).Scan(&chuizhuShowDeathYear)
+	// 苏氏垂珠体板块开关「五服圖」：默认开，关时不生成该板块、目录页码重算
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_fivefu'), '1')`).Scan(&chuizhuShowFivefu)
+	// 苏氏垂珠体板块开关「五世一圖」：默认开，关时不生成该板块、目录页码重算
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_chart'), '1')`).Scan(&chuizhuShowChart)
+	// 苏氏垂珠体板块开关「世系圖」：默认开，关时不生成该板块、目录页码重算
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_wushi'), '1')`).Scan(&chuizhuShowWushi)
+	// 苏氏垂珠体板块开关「行傳」：默认开，关时不生成该板块、目录页码重算
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_bio'), '1')`).Scan(&chuizhuShowBio)
 	// 子女未填生母时是否按「单配偶自动 / 多配偶归正配」推断分组：默认关（不猜母亲，保持旧外观）
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'mother_default'), '0')`).Scan(&motherDefault)
 	// 日期显示口径：三态（auto 按各自记录 / solar 全部公历 / lunar 全部农历），默认 auto
@@ -620,6 +632,10 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 		"chuizhu_show_daughters":  chuizhuShowDaughters != "0",
 		"spouse_show_name":        spouseShowName == "1" || spouseShowName == "true",
 		"chuizhu_show_death_year": chuizhuShowDeathYear != "0",
+		"chuizhu_show_fivefu":     chuizhuShowFivefu != "0",
+		"chuizhu_show_chart":      chuizhuShowChart != "0",
+		"chuizhu_show_wushi":      chuizhuShowWushi != "0",
+		"chuizhu_show_bio":        chuizhuShowBio != "0",
 		"mother_default":          motherDefault == "1" || motherDefault == "true",
 		"date_display_mode":       dateDisplayMode,
 		// 兼容旧前端/旧脚本：布尔值表示是否「全部按农历」
@@ -667,6 +683,10 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 		ChuizhuShowDaughters *bool   `json:"chuizhu_show_daughters"`
 		SpouseShowName       *bool   `json:"spouse_show_name"`
 		ChuizhuShowDeathYear *bool   `json:"chuizhu_show_death_year"`
+		ChuizhuShowFivefu    *bool   `json:"chuizhu_show_fivefu"`
+		ChuizhuShowChart     *bool   `json:"chuizhu_show_chart"`
+		ChuizhuShowWushi     *bool   `json:"chuizhu_show_wushi"`
+		ChuizhuShowBio       *bool   `json:"chuizhu_show_bio"`
 		MotherDefault        *bool   `json:"mother_default"`
 		DateDisplayMode      *string `json:"date_display_mode"`
 		DateDisplayLunar     *bool   `json:"date_display_lunar"` // 兼容旧客户端（true→lunar，false→auto）
@@ -790,6 +810,38 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 			v = "0"
 		}
 		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('chuizhu_show_death_year', ?)`, v)
+	}
+	// 垂珠板块开关「五服圖」（不传则保持原值）；默认开，关时不生成该板块
+	if body.ChuizhuShowFivefu != nil {
+		v := "1"
+		if !*body.ChuizhuShowFivefu {
+			v = "0"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('chuizhu_show_fivefu', ?)`, v)
+	}
+	// 垂珠板块开关「五世一圖」（不传则保持原值）；默认开，关时不生成该板块
+	if body.ChuizhuShowChart != nil {
+		v := "1"
+		if !*body.ChuizhuShowChart {
+			v = "0"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('chuizhu_show_chart', ?)`, v)
+	}
+	// 垂珠板块开关「世系圖」（不传则保持原值）；默认开，关时不生成该板块
+	if body.ChuizhuShowWushi != nil {
+		v := "1"
+		if !*body.ChuizhuShowWushi {
+			v = "0"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('chuizhu_show_wushi', ?)`, v)
+	}
+	// 垂珠板块开关「行傳」（不传则保持原值）；默认开，关时不生成该板块
+	if body.ChuizhuShowBio != nil {
+		v := "1"
+		if !*body.ChuizhuShowBio {
+			v = "0"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('chuizhu_show_bio', ?)`, v)
 	}
 	// 子女未填生母时按正配归组开关（不传则保持原值）；默认关，打开后老库也能按母亲分开连线
 	if body.MotherDefault != nil {
