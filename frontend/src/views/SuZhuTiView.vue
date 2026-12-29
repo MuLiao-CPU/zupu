@@ -18,8 +18,8 @@
       <el-switch v-model="tocEditing" size="small" class="no-print" /></span>
       <span class="toolbar-group"><span class="hint">配偶名稱</span>
       <el-switch v-model="spouseShowName" size="small" class="no-print" @change="onSpouseShowNameChange" /></span>
-      <span class="toolbar-group"><span class="hint">生卒</span>
-      <el-switch v-model="showBirthDeath" size="small" class="no-print" @change="onShowBirthDeathChange" /></span>
+      <span class="toolbar-group" :title="showBirthDeath ? '生卒显示中：有具体日期（含时辰）才写，无具体日期者不写裸「卒/失考」' : '生卒已隐藏：图/行传/配偶格生年卒年都不显示'"><span class="hint">生卒</span>
+      <el-switch v-model="showBirthDeath" size="small" class="no-print" @change="onShowBirthDeathChange" /><span class="hint">{{ birthDeathStatusText(showBirthDeath) }}</span></span>
       <span class="toolbar-group"><span class="hint">無母歸正配</span>
       <el-switch v-model="motherDefault" size="small" class="no-print" @change="onMotherDefaultChange" /></span>
       <span class="toolbar-group"><span class="hint">裝訂</span>
@@ -594,7 +594,7 @@ import { fetchShrineGrave } from '../utils/shrineGrave'
 import EventsPage from '../components/book/EventsPage.vue'
 import TcyText from '../components/TcyText.vue'
 import { sliceVerticalText } from '../utils/verticalText'
-import { parseSwitchValue, saveShowBirthDeath, syncShowBirthDeath, loadShowBirthDeath } from '../utils/birthDeathSetting'
+import { birthDeathStatusText, parseSwitchValue, saveShowBirthDeath, loadShowBirthDeath, showBirthDeathState } from '../utils/birthDeathSetting'
 import { renumberSheetsForWushi } from '../utils/wushiRenumber'
 
 // 條首小字「某公第幾子」→ 固定兩段：{ f: 父名＋公, r: 行第 }（缓存，模板每格只解析一次）
@@ -827,7 +827,7 @@ const tocEditing = ref(false)  // 目錄排序模式（此模式下點條目不�
 // 譜書「配偶名稱」開關（伺服器設定，預設關）：關 = 傳統「王氏」；開 = 配偶本人姓名「王秀兰」。
 // 只影響譜書渲染（垂珠體圖上配偶列 / 行傳配偶列 / 世系圖配偶列），不影響成員管理與世系圖頁。
 const spouseShowName = ref(false)
-const showBirthDeath = ref(true) // 垂珠「生卒」开关（服务器设置键沿用 chuizhu_show_death_year，默认开；关 = 图/行传/配偶格生年卒年都不显示）
+const showBirthDeath = showBirthDeathState // 垂珠「生卒」开关直接绑全视图共享状态（键 chuizhu_show_death_year，默认开；关 = 图/行传/配偶格生年卒年都不显示；不再自存一份与别处分叉）
 const compoundSurnames = ref([])
 // 無母歸正配（伺服器設定，預設關）：子女沒填生母時，單配偶自動歸她 / 多配偶歸正配。只影響連線分組。
 const motherDefault = ref(false)

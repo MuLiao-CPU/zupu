@@ -83,11 +83,11 @@
             <g class="node" @click.stop="onNodeClick(n)">
               <image v-if="n.portrait && portraitLoad !== 'off'" :href="portraitSrc(n.portrait)" :x="n.x - 30" :y="n.y" :width="60" :height="60" :clip-path="`url(#clip${n._uid||n.id})`" />
               <rect v-else :x="n.x - 30" :y="n.y" width="60" height="60" rx="8"
-                :fill="n.nodeFill"
+                :fill="nodeColors(n.gender, showBirthDeath && n.dead).fill"
                 :stroke="n.highlight ? '#d9534f' : n.nodeStroke" stroke-width="1.5" />
               <text v-if="!n.portrait" :x="n.x" :y="n.y + 37" text-anchor="middle" font-size="22" :fill="n.initialInk">{{ n.displayName?.charAt(0) }}</text>
-              <!-- 已逝：头像左下角「卒」标（与性别底色正交；有头像时同样可见） -->
-              <g v-if="n.dead" class="node-dead-badge" pointer-events="none"
+              <!-- 已逝：头像左下角「卒」标（生卒开关控制：关时标与压暗色一起隐藏，无具体日期者也看得出开关生效） -->
+              <g v-if="showBirthDeath && n.dead" class="node-dead-badge" pointer-events="none"
                  :transform="`translate(${n.x - 30 + 1}, ${n.y + 60 - 1 - DEAD_MARK.size})`">
                 <rect x="0" y="0" :width="DEAD_MARK.size" :height="DEAD_MARK.size" rx="3" :fill="DEAD_MARK.fill" />
                 <text :x="DEAD_MARK.size / 2" :y="DEAD_MARK.size / 2 + 4" text-anchor="middle"
@@ -97,7 +97,7 @@
               <!-- 姓名竖排（头像左侧） -->
               <text v-for="(ch, ci) in n.nameChars" :key="'nc'+ci"
                 :x="n.x - 42" :y="n.textStartY + ci * LINE_H" text-anchor="middle"
-                class="node-name" :fill="n.dead ? NAME_INK.dead : NAME_INK.alive">{{ ch }}</text>
+                class="node-name" :fill="showBirthDeath && n.dead ? NAME_INK.dead : NAME_INK.alive">{{ ch }}</text>
               <text v-if="showBirthDeath && concreteLifeDates(n)" :x="n.x" :y="n.y + 74" text-anchor="middle" font-size="9" fill="#8c5a3c" class="node-life">{{ concreteLifeDates(n) }}</text>
               <!-- 字辈竖排（名字下方） -->
               <text v-for="(ch, ci) in n.subChars" :key="'sc'+ci"
@@ -339,7 +339,6 @@ function portraitSrc(url) {
   if (portraitLoad.value === 'full') return url
   return `/api/thumbnail?path=${encodeURIComponent(url)}&size=120&v=${buildId}`
 }
-const search = ref('')
 const wrap = ref(null)
 const svg = ref(null)
 const viewportG = ref(null)
@@ -1671,22 +1670,17 @@ async function convertDate() {
   }
 }
 
-function doSearch() {
+// 搜索定位：候选下拉点选（或唯一候选回车/定位）才进来，同名不再取第一个乱选
+function locateMember(target) {
   // 手机端：先让搜索框失焦收起键盘，避免键盘弹出压缩可视区导致定位偏、键盘收起后 resize 重置
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
-  const kw = search.value.trim()
-  if (!kw) return
-  const target = visibleMembers.value.find(m => {
-    const name = m.name || (m.surname || '') + (m.given_name || '')
-    return name.includes(kw) || m.zi?.includes(kw) || m.hao?.includes(kw)
-  })
-  if (!target) { ElMessage.warning('未找到匹配成员'); return }
+  if (!target) return
   const node = (nodes.value.find(n => n.id === target.id && !n._adoptOut && !n._adoptCopy) || nodes.value.find(n => n.id === target.id))
   if (node) {
     // 定位：放大并把对应人物居中（不再直接打开资料卡）。
     // 用统一的居中函数，避免 pan.y 漏乘 zoom 导致第一次点击错位、要点两下。
     centerOnPoint(node.x, node.y + AVATAR / 2)
-  }
+  } else ElMessage.warning('该成员在当前筛选下未显示，无法定位')
 }
 
 // 把内容坐标点 (cx,cy) 居中到可视区并放大；zoom 与 pan 同步计算，保证一次到位

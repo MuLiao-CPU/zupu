@@ -112,7 +112,16 @@
               <circle v-for="(d, di) in n.markDots" :key="'md' + di"
                       :cx="n.cx + (di - (n.markDots.length - 1) / 2) * 8" :cy="n.y - R - 6" r="2.6"
                       :fill="d.color" class="adopt-dot" :data-rel="d.key || null"><title>{{ d.title }}</title></circle>
-              <text v-if="showBirthDeath && concreteLifeDates(n.m)" :x="n.cx" :y="n.y + R + 34" text-anchor="middle" font-size="9" fill="#8c5a3c" class="node-life">{{ concreteLifeDates(n.m) }}</text>
+              <!-- 已逝「卒」标（生卒开关控制，与其它树图同口径：无具体日期者关开关也看得出变化） -->
+              <g v-if="showBirthDeath && isDeceased(n.m)" class="node-dead-badge" pointer-events="none"
+                 :transform="`translate(${n.cx - R - 4}, ${n.y + R - DEAD_MARK.size + 4})`">
+                <rect x="0" y="0" :width="DEAD_MARK.size" :height="DEAD_MARK.size" rx="3" :fill="DEAD_MARK.fill" />
+                <text :x="DEAD_MARK.size / 2" :y="DEAD_MARK.size / 2 + 4" text-anchor="middle"
+                  :font-size="DEAD_MARK.fontSize" font-weight="bold" font-family="Songti SC, SimSun, serif"
+                  :fill="DEAD_MARK.ink">{{ DEAD_MARK.text }}</text>
+              </g>
+              <!-- 生卒日期排在姓名下方（原固定 R+34 与姓名第二字同高、互相压字） -->
+              <text v-if="showBirthDeath && concreteLifeDates(n.m)" :x="n.cx" :y="n.y + R + 22 + n.chars.length * NAME_LH" text-anchor="middle" font-size="9" fill="#8c5a3c" class="node-life">{{ concreteLifeDates(n.m) }}</text>
               <text v-for="(ch, ci) in n.chars" :key="'nc' + ci"
                     :x="n.cx" :y="n.y + R + 16 + ci * NAME_LH" text-anchor="middle"
                     font-family="Kaiti, STKaiti, KaiTi, Songti SC, SimSun, serif"
@@ -197,6 +206,7 @@ const showBirthDeath = showBirthDeathState // 共享状态，各视图即时同�
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
 import { bookLayoutErrorText } from '../utils/bookLayoutSafe'
 import { spouseMaritalMark } from '../utils/spouseStatus'
+import { DEAD_MARK, isDeceased } from '../utils/treePalette'
 import { daughterSpouseLabel } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
 import { rankNum, birthKey, compareSiblings } from '../utils/rank'

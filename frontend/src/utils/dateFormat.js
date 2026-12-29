@@ -10,7 +10,7 @@
  * 5. 统一用繁体汉字
  */
 
-import { dateDisplayMode } from './dateDisplay'
+import { dateDisplayMode } from './dateDisplay.js' // 带扩展名：node 单测可直接加载
 
 // 该侧日期是否按公历行文：
 //   solar → 一律公历；lunar → 一律农历；auto → 按该人记录自己的历法（空当农历）。
@@ -119,6 +119,8 @@ function formatBirthDate(p) {
     }
     return `生於${d}${hour}`
   }
+  // 只有干支年（如「甲子」）也是具体生年，图上要写（此前漏掉，开生卒也看不到）
+  if (!isEmpty(p.birth_ganzhi)) return `生於${p.birth_ganzhi.trim()}${/年$/.test(p.birth_ganzhi.trim()) ? '' : '年'}${hour}`
   return ''
 }
 
@@ -157,6 +159,7 @@ function formatDeathDate(p) {
     }
     return `卒於${d}${hour}`
   }
+  if (!isEmpty(p.death_ganzhi) && !isDeathMark(p.death_ganzhi)) return `卒於${p.death_ganzhi.trim()}${/年$/.test(p.death_ganzhi.trim()) ? '' : '年'}${hour}`
   return ''
 }
 

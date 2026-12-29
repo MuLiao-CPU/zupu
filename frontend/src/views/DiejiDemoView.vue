@@ -32,7 +32,7 @@
       <el-button v-if="currentFontCustom" class="no-print" size="small" type="danger" plain @click="deleteCurrentFont">删除</el-button>
       <input ref="fontInput" type="file" accept=".ttf,.otf,.woff,.woff2"
              class="font-file-input" @change="onFontFile" />
-      <BirthDeathSwitch @change="v => showBirthDeath = v" />
+      <BirthDeathSwitch :dated-count="countDatedMembers(members)" @change="v => showBirthDeath = v" />
       <span class="mult-label no-print">配偶名稱</span>
       <el-switch v-model="spouseShowName" class="no-print" size="small" @change="onSpouseShowNameChange" />
       <span class="mult-label no-print">无母归正配</span>
@@ -349,7 +349,7 @@ import { compareSiblings } from '../utils/rank'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import InnerTitlePage from '../components/book/InnerTitlePage.vue'
 import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
-import { showBirthDeathState } from '../utils/birthDeathSetting'
+import { countDatedMembers, showBirthDeathState } from '../utils/birthDeathSetting'
 const showBirthDeath = showBirthDeathState // 共享状态，各视图即时同步
 import { branchCtx } from '../utils/branchContext'
 import ColophonPage from '../components/book/ColophonPage.vue'

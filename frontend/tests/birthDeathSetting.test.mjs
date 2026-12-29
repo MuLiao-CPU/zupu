@@ -8,8 +8,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   parseSwitchValue, loadShowBirthDeath, saveShowBirthDeath,
-  syncShowBirthDeath, showBirthDeathState, _resetBirthDeathCache, _setBirthDeathApiForTest
+  syncShowBirthDeath, showBirthDeathState, birthDeathStatusText, countDatedMembers,
+  _resetBirthDeathCache, _setBirthDeathApiForTest
 } from '../src/utils/birthDeathSetting.js'
+import { concreteLifeDates } from '../src/utils/dateFormat.js'
 import { spouseDisplayName } from '../src/utils/spouseDisplay.js'
 import { renumberSheetsForWushi } from '../src/utils/wushiRenumber.js'
 
@@ -107,4 +109,93 @@ test('世系圖页数变化原地重排页码（不清空 sheets、不卸载子�
   // 世系圖在最后（wushiPos = sheets.length）→ 前面页码不变
   renumberSheetsForWushi(sheets, sheets.length, 5)
   assert.deepEqual(sheets.map(s => s.pageNo), [1, 2, 3, 4])
+})
+
+// localStorage 桩（node 无此全局）：本地覆盖/自愈路径用
+function stubLocalStorage() {
+  const map = new Map()
+  globalThis.localStorage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k)
+  }
+  return map
+}
+
+test('竞态：挂载复核在途时用户切换，旧复核不得冲回', async () => {
+  stubLocalStorage(); _resetBirthDeathCache(); syncShowBirthDeath(true)
+  let resolveGet
+  _setBirthDeathApiForTest({
+    get: () => new Promise((r) => { resolveGet = r }),
+    put: async () => ({ data: {} })
+  })
+  const pending = loadShowBirthDeath() // 挂载复核（服务器当时还是开）
+  await saveShowBirthDeath(false)      // 用户立刻关掉
+  assert.equal(showBirthDeathState.value, false)
+  resolveGet({ data: { chuizhu_show_death_year: true } }) // 旧复核后到
+  assert.equal(await pending, false, '旧复核结果作废，以用户切换为准')
+  assert.equal(showBirthDeathState.value, false, '开关不得自己跳回去')
+})
+
+test('load 失败不冲开已关的开关', async () => {
+  stubLocalStorage(); _resetBirthDeathCache(); syncShowBirthDeath(false)
+  _setBirthDeathApiForTest({
+    get: async () => { throw new Error('net') },
+    put: async () => ({ data: {} })
+  })
+  assert.equal(await loadShowBirthDeath(), false)
+  assert.equal(showBirthDeathState.value, false)
+})
+
+test('保存失败本地持久；下次 load 自愈回写服务器并清覆盖', async () => {
+  const ls = stubLocalStorage(); _resetBirthDeathCache(); syncShowBirthDeath(true)
+  let fail = true; const puts = []
+  _setBirthDeathApiForTest({
+    get: async () => ({ data: { chuizhu_show_death_year: true } }),
+    put: async (url, body) => { puts.push(body.chuizhu_show_death_year); if (fail) throw new Error('403'); return { data: {} } }
+  })
+  await assert.rejects(() => saveShowBirthDeath(false))
+  assert.equal(showBirthDeathState.value, false, '保存失败仍本地生效')
+  assert.equal(ls.get('show_birth_death_override'), '0')
+  // 权限恢复后 load：回写一次并清覆盖，之后认服务器
+  fail = false
+  assert.equal(await loadShowBirthDeath(), false)
+  assert.deepEqual(puts, [false, false])
+  assert.equal(ls.has('show_birth_death_override'), false, '自愈后清本地覆盖')
+})
+
+test('本地覆盖回写仍失败：保留覆盖且本会话只试一次', async () => {
+  const ls = stubLocalStorage(); _resetBirthDeathCache()
+  ls.set('show_birth_death_override', '0')
+  let puts = 0
+  _setBirthDeathApiForTest({
+    get: async () => ({ data: { chuizhu_show_death_year: true } }),
+    put: async () => { puts++; throw new Error('403') }
+  })
+  assert.equal(await loadShowBirthDeath(), false)
+  assert.equal(await loadShowBirthDeath(), false)
+  assert.equal(puts, 1, '不得每挂载一次就 PUT 一次')
+  assert.equal(ls.get('show_birth_death_override'), '0')
+  delete globalThis.localStorage
+})
+
+test('开关即时反馈文案与有日期人数（标记型已故不算有日期）', () => {
+  assert.equal(birthDeathStatusText(true), '显示中')
+  assert.equal(birthDeathStatusText(false), '已隐藏')
+  assert.equal(countDatedMembers([
+    { death_era: '已故' },                                  // 只有标记：打开也不写裸卒
+    { birth_gregorian: '1950-01-02', birth_hour: '午' },
+    { death_ganzhi: '甲子' },
+    { birth_era: '不详', death_era: '失考' },
+    {}
+  ]), 2)
+  assert.equal(countDatedMembers(null), 0)
+})
+
+test('concreteLifeDates：含时辰、干支兜底、标记型不写裸卒', () => {
+  assert.equal(concreteLifeDates({ birth_gregorian: '1950-01-02', birth_calendar: 'solar', birth_hour: '午', death_era: '已故' }),
+    '生於公元1950年1月2日午时')
+  assert.equal(concreteLifeDates({ birth_ganzhi: '甲子', death_ganzhi: '乙丑年' }), '生於甲子年 — 卒於乙丑年')
+  assert.equal(concreteLifeDates({ death_era: '失考' }), '', '无具体日期不写裸卒/卒失考')
+  assert.equal(concreteLifeDates({}), '')
 })
