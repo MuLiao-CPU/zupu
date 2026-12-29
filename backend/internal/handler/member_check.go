@@ -298,6 +298,10 @@ func (h *MemberIOHandler) Check(c *gin.Context) {
 		if isRuzhuiOrSuspect(m) {
 			continue
 		}
+		// 有嗣父/养父承嗣一门（生父未记的继子/义子），不是孤立点
+		if m.FosterFatherID > 0 || adoptFathers[m.ID] {
+			continue
+		}
 		if strings.TrimSpace(m.Birth) != "" || strings.TrimSpace(m.BirthLunar) != "" || strings.TrimSpace(m.BirthEra) != "" {
 			continue
 		}

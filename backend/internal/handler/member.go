@@ -377,12 +377,23 @@ func (m *Member) fillAdoptFather() {
 // 就按 father_id+kind+father_text 签名找回），只删除本次去掉的行。这样「同色配对」的色号
 // 不会因为编辑保存而整体换号，刷新/翻页/再次编辑都稳定。
 func saveAdoptions(db *sql.DB, memberID int64, list []Adoption) {
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	saveAdoptionsTx(tx, memberID, list)
+	tx.Commit()
+}
+
+// saveAdoptionsTx 在既有事务内整体替换过继/收养关系（导入落库与 saveAdoptions 共用），
+// 并回写 members.foster_father_id。调用方负责提交/回滚。
+func saveAdoptionsTx(tx *sql.Tx, memberID int64, list []Adoption) {
 	type rowInfo struct {
 		id  int64
 		sig string
 	}
 	existing := []rowInfo{}
-	if rows, err := db.Query(`SELECT id, COALESCE(father_id,0), COALESCE(father_text,''), COALESCE(kind,'嗣父') FROM member_adoptions WHERE member_id=? ORDER BY id`, memberID); err == nil {
+	if rows, err := tx.Query(`SELECT id, COALESCE(father_id,0), COALESCE(father_text,''), COALESCE(kind,'嗣父') FROM member_adoptions WHERE member_id=? ORDER BY id`, memberID); err == nil {
 		for rows.Next() {
 			var id, fid int64
 			var ft, kind string
@@ -397,10 +408,6 @@ func saveAdoptions(db *sql.DB, memberID int64, list []Adoption) {
 		byID[r.id] = true
 	}
 	used := map[int64]bool{}
-	tx, err := db.Begin()
-	if err != nil {
-		return
-	}
 	firstFoster := int64(0)
 	order := 0
 	for _, a := range list {
@@ -443,8 +450,7 @@ func saveAdoptions(db *sql.DB, memberID int64, list []Adoption) {
 			tx.Exec(`DELETE FROM member_adoptions WHERE id=? AND member_id=?`, r.id, memberID)
 		}
 	}
-	tx.Commit()
-	db.Exec(`UPDATE members SET foster_father_id = ? WHERE id = ?`, firstFoster, memberID)
+	tx.Exec(`UPDATE members SET foster_father_id = ? WHERE id = ?`, firstFoster, memberID)
 }
 
 // loadAdoptions 读取某成员的全部过继/收养关系（含嗣父姓名）
