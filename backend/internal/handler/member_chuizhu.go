@@ -506,11 +506,17 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 				continue
 			}
 			foster, ok := byID[fosterID]
-			if !ok {
+			if !ok || !includeNode(n) || !includeNode(foster) {
 				continue
 			}
 			bioParent := childParent[id]
 			if bioParent == nil {
+				// 生父未记/在谱外（继子、义子常见）：本人直接挂承嗣父名下，
+				// 不再当独立根掉出世系；生父不在谱内，无「出继」副本可放。
+				foster.children = append(foster.children, n)
+				n.fatherID = fosterID
+				n.adoptedIn = true
+				n.adopt = zuAdoptionText(n, adoptMap[id])
 				continue
 			}
 			// 从生父下摘掉本人

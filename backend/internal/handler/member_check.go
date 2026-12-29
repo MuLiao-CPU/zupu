@@ -128,6 +128,38 @@ func (h *MemberIOHandler) Check(c *gin.Context) {
 		}
 	}
 
+	// 入赘/疑似入赘预判（第 4 项孤立点排除与第 7 项共用）：
+	// 口径见 ruzhui.go ruzhuiSuspectWifeID；「被收为嗣子/养子/嗣孙」用
+	// member_adoptions（有 father_id 的行）+ 老字段 foster_father_id 判断。
+	adoptFathers := map[int64]bool{}
+	if rows, aerr := h.DB.Query(`SELECT DISTINCT member_id FROM member_adoptions WHERE COALESCE(father_id,0) > 0`); aerr == nil {
+		for rows.Next() {
+			var mid int64
+			if rows.Scan(&mid) == nil && mid > 0 {
+				adoptFathers[mid] = true
+			}
+		}
+		rows.Close()
+	}
+	suspectByID := map[int64]ruzhuiSuspectPerson{}
+	suspectKids := make([]ruzhuiSuspectChild, 0, len(members))
+	for i := range members {
+		m := &members[i]
+		suspectByID[m.ID] = ruzhuiSuspectPerson{
+			ID: m.ID, Gender: m.Gender, FatherID: m.FatherID, ClanType: m.ClanType,
+			HasAdoptFather: m.FosterFatherID > 0 || adoptFathers[m.ID],
+		}
+		suspectKids = append(suspectKids, ruzhuiSuspectChild{FatherID: m.FatherID, MotherID: m.MotherID})
+	}
+	// 入赘（含疑似）承岳父一门、树图挂岳父名下，不是孤立点
+	isRuzhuiOrSuspect := func(m *checkMember) bool {
+		if isRuzhuiClanType(m.ClanType) {
+			return true
+		}
+		wifeID, _ := ruzhuiSuspectWifeID(suspectByID[m.ID], suspectByID, suspectKids)
+		return wifeID > 0
+	}
+
 	// 1) 父子年龄倒挂
 	parentAge := []checkItem{}
 	addParentAge := func(m *checkMember, detail string, rel checkRelated) {
@@ -256,11 +288,14 @@ func (h *MemberIOHandler) Check(c *gin.Context) {
 		})
 	}
 
-	// 4) 缺失必填（无父无母无生年）
+	// 4) 缺失必填（无父无母无生年；入赘/疑似入赘挂岳父一门，不算孤立点）
 	missing := []checkItem{}
 	for i := range members {
 		m := &members[i]
 		if m.FatherID != 0 || m.MotherID != 0 {
+			continue
+		}
+		if isRuzhuiOrSuspect(m) {
 			continue
 		}
 		if strings.TrimSpace(m.Birth) != "" || strings.TrimSpace(m.BirthLunar) != "" || strings.TrimSpace(m.BirthEra) != "" {
@@ -418,29 +453,7 @@ func (h *MemberIOHandler) Check(c *gin.Context) {
 		}
 	}
 
-	// 7) 疑似入赘（赘婿）未标入赘（warning，仅提示，不自动改数据）
-	//    口径见 ruzhui.go ruzhuiSuspectWifeID：男 + 无本谱生父 + 未被过继 + 子女母亲为本谱女性 + 未标入赘。
-	//    「被本谱他人收为嗣子/养子/嗣孙」用 member_adoptions（有 father_id 的行）+ 老字段 foster_father_id 判断。
-	adoptFathers := map[int64]bool{}
-	if rows, aerr := h.DB.Query(`SELECT DISTINCT member_id FROM member_adoptions WHERE COALESCE(father_id,0) > 0`); aerr == nil {
-		for rows.Next() {
-			var mid int64
-			if rows.Scan(&mid) == nil && mid > 0 {
-				adoptFathers[mid] = true
-			}
-		}
-		rows.Close()
-	}
-	suspectByID := map[int64]ruzhuiSuspectPerson{}
-	suspectKids := make([]ruzhuiSuspectChild, 0, len(members))
-	for i := range members {
-		m := &members[i]
-		suspectByID[m.ID] = ruzhuiSuspectPerson{
-			ID: m.ID, Gender: m.Gender, FatherID: m.FatherID, ClanType: m.ClanType,
-			HasAdoptFather: m.FosterFatherID > 0 || adoptFathers[m.ID],
-		}
-		suspectKids = append(suspectKids, ruzhuiSuspectChild{FatherID: m.FatherID, MotherID: m.MotherID})
-	}
+	// 7) 疑似入赘（赘婿）未标入赘（warning，仅提示，不自动改数据；预判见上方）
 	ruzhuiSuspect := []checkItem{}
 	for i := range members {
 		m := &members[i]

@@ -645,6 +645,7 @@ func (h *MemberIOHandler) Template(c *gin.Context) {
 		{"生父ID / 生父姓名", "二选一：ID 最准确；用姓名时按「姓名 + 生父之父姓名」区分同名。"},
 		{"生母ID / 生母姓名", "可填女性成员；若填的是生父的配偶（不在成员表中），会自动关联为生母（配偶）。"},
 		{"配偶 / 配偶类型", "配偶姓名多个用「、」分隔；类型可填 正配/继配/侧室。类型列留空 = 全部按正配导入；类型也可用「、」逐个对应（如 正配、继配）；只填一个类型 = 全部套用该类型；类型项数与配偶数对不上会警告并回退默认正配（不阻断导入）。导入不会因多个正配触发「配偶关系异常」。"},
+		{"嗣父 / 养父 / 嗣祖", "填姓名，多个用「、」分隔；同名时写「姓名（其父姓名）」消歧，如「甲（乙）」表示其父为乙，能唯一匹配才挂到本谱成员，否则只存文本。"},
 		{"无嗣 / 失联", "填「是」或「否」。"},
 		{"归属", "兼容旧写法：兼祧子女归「生父（本房）」或「嗣父」；留空 = 不设置（更新时保留原值）。"},
 		{"归属房ID", "兼祧子女按房归属：填该子女父亲那条 member_adoptions.id（导出时会带上）；0/留空 = 本房；更新时留空保留原值。跨库导入请填目标库的关系 id，或留空改用「归属」兼容映射。"},
@@ -2015,6 +2016,8 @@ func (h *MemberIOHandler) decideAction(r *importRow, all map[int64]*memberLite, 
 
 // parseImportAdoptions 解析导入列里的嗣父/养父/嗣祖：多人用「、，,;」分隔；
 // 能在本谱查到同名成员（唯一）就记 father_id，否则原样存成谱外文本。
+// 同名消歧：写「姓名（其父姓名）」按「姓名 + 生父姓名」匹配（与生父列同口径），
+// 括号内也可写其父 ID。匹配不到唯一成员仍存文本（只存姓名）。
 func (h *MemberIOHandler) parseImportAdoptions(raw, kind string) []Adoption {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -2024,14 +2027,22 @@ func (h *MemberIOHandler) parseImportAdoptions(raw, kind string) []Adoption {
 		return r == '、' || r == '，' || r == ',' || r == ';' || r == '；' || r == '/'
 	})
 	out := []Adoption{}
-	for _, name := range fields {
-		name = strings.TrimSpace(name)
-		if name == "" {
+	for _, field := range fields {
+		field = strings.TrimSpace(field)
+		if field == "" {
 			continue
 		}
+		name, parent := splitSpouseTypeSuffix(field)
 		var id int64
 		var cnt int
-		h.DB.QueryRow(`SELECT COUNT(*), COALESCE(MIN(id),0) FROM members WHERE name = ?`, name).Scan(&cnt, &id)
+		if parent != "" {
+			h.DB.QueryRow(`SELECT COUNT(*), COALESCE(MIN(m.id),0) FROM members m
+				LEFT JOIN members f ON f.id = m.father_id
+				WHERE m.name = ? AND (f.name = ? OR CAST(m.father_id AS TEXT) = ?)`,
+				name, parent, parent).Scan(&cnt, &id)
+		} else {
+			h.DB.QueryRow(`SELECT COUNT(*), COALESCE(MIN(id),0) FROM members WHERE name = ?`, name).Scan(&cnt, &id)
+		}
 		if cnt == 1 {
 			out = append(out, Adoption{FatherID: id, Kind: kind})
 		} else {
