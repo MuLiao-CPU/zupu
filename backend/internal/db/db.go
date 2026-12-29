@@ -647,6 +647,10 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		`ALTER TABLE spouses ADD COLUMN sort_order INT DEFAULT 0`,
 		// 女儿配偶的「入赘 / 女婿」标记：''=未标（老数据不显示标签）/ 入赘 / 女婿（仅女性成员的配偶有意义）
 		`ALTER TABLE spouses ADD COLUMN son_in_law_type VARCHAR(16) DEFAULT ''`,
+		// 配偶↔族内成员关联：作者版老库没有此列，只在建表语句里加列对存量库
+		// 不生效（CREATE TABLE IF NOT EXISTS 是空操作），各配偶查询会因缺列
+		// 报错被吞、配偶整批不显示。必须走 ALTER 补列（已有列时报错忽略）。
+		`ALTER TABLE spouses ADD COLUMN linked_member_id INT DEFAULT 0`,
 		`ALTER TABLE merit_steles ADD COLUMN border VARCHAR(16) DEFAULT 'none'`,
 		// 祠宇志 / 茔墓志：在既有 cemeteries（「祠堂与祖茔」共用表）上扩展，
 		// 不建平行主表；旧行 kind 留空（未分类，不猜），CultureView「祠墓」tab 仍照旧列出。
@@ -704,6 +708,7 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		father_text VARCHAR(128) DEFAULT '',
 		kind VARCHAR(16) DEFAULT '嗣父',
 		mother_id INTEGER DEFAULT 0,
+		mother_spouse_id INTEGER DEFAULT 0,
 		note VARCHAR(255) DEFAULT '',
 		sort_order INTEGER DEFAULT 0
 	)`)

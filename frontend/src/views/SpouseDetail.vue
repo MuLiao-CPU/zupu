@@ -158,7 +158,9 @@
           <div class="child-item" v-for="ch in children" :key="ch.id">
             <span class="rel-label">{{ ch.gender === 1 ? '儿子' : ch.gender === 2 ? '女儿' : '子女' }}</span>
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
-            <span class="child-sub">第{{ ch.generation }}世<el-tag v-if="ch.adopt_kind" size="small" type="warning" style="margin-left:6px">{{ ch.adopt_kind === '养父' || ch.adopt_kind === '养母' ? (ch.gender === 2 ? '义女' : '义子') : (ch.gender === 2 ? '嗣女' : '嗣子') }}</el-tag><el-tag v-if="ch.attribution === 'inferred'" size="small" type="info" effect="plain" style="margin-left:6px">唯一配偶推定</el-tag></span>
+            <span class="child-sub">第{{ ch.generation }}世<el-tag v-if="ch.adopt_kind" size="small" type="warning" style="margin-left:6px">{{ childAdoptLabel({ child_adopt_kind: ch.adopt_kind, gender: ch.gender }) }}</el-tag><el-tag v-if="ch.attribution === 'inferred'" size="small" type="info" effect="plain" style="margin-left:6px">唯一配偶推定</el-tag></span>
+            <span class="child-sub" v-if="ch.adopt_kind && ch.birth_father_name">生父 {{ ch.birth_father_name }}</span>
+            <span class="child-sub" v-if="ch.adopt_kind && ch.birth_mother_name">生母 {{ ch.birth_mother_name }}</span>
             <span v-for="sp in (ch.spouses || [])" :key="sp.id" class="inlaw">{{ sp.label }} <router-link :to="`/spouse/${sp.id}`" class="child-link">{{ sp.name }}</router-link></span>
           </div>
           <el-empty v-if="!children.length" description="暂无子女" :image-size="40" />
@@ -422,6 +424,7 @@ import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput }
 import { genderText } from '../utils/gender'
 import { MARITAL_OPTIONS, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, parseSpouseSortOrder, spouseOrderRange } from '../utils/spouseStatus'
 import { SON_IN_LAW_OPTIONS, normalizeSonInLawType, spouseDisplayType } from '../utils/sonInLaw'
+import { childAdoptLabel } from '../utils/childAdoptDisplay'
 import AvatarCropper from '../components/AvatarCropper.vue'
 import HanziPicker from '../components/HanziPicker.vue'
 

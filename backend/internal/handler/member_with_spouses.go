@@ -3,6 +3,8 @@ package handler
 import (
 	"net/http"
 
+	dbpkg "familytree/internal/db"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -56,9 +58,16 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 		spRows.Close()
 	}
 
-	// 配偶关联成员读时归一（不写库）
+	// 配偶关联成员读时归一（不写库）：全量只解析一次再分发到各成员。
+	// 切勿逐成员调用 normalizeSpouseLinks——它每次都全表扫描 members+spouses
+	// 重新互证匹配，700 位有配偶成员就是 700 次全量解析，1400 人库实测
+	// 接口耗时约 5 秒，用户服务器更慢时超过前端 10 秒超时，各世系视图
+	// 全部空白、搜索定位无结果（实测）。
+	resolvedLinks := dbpkg.ResolveSpouseLinkedMembers(h.DB)
 	for mid := range allSpouses {
-		normalizeSpouseLinks(h.DB, allSpouses[mid])
+		for i := range allSpouses[mid] {
+			allSpouses[mid][i].LinkedMemberID = resolvedLinks[allSpouses[mid][i].ID]
+		}
 	}
 
 	members := []MemberWithSpouseList{}

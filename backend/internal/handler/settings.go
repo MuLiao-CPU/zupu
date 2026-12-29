@@ -164,6 +164,12 @@ func settingDefaultOn(db *sql.DB, key string) bool {
 	return v != "0" && v != "false"
 }
 
+// RuzhuiHangFatherInLaw 入赘挂岳父显示开关，默认开。只影响显示（赘婿挂岳父名下）。
+// 本批只带后端读取（岳父子女栏女婿行）；设置页开关与各视图接线在世系筛选批补齐。
+func RuzhuiHangFatherInLaw(db *sql.DB) bool {
+	return settingDefaultOn(db, "ruzhui_hang_father_in_law")
+}
+
 // AdoptionDualHang 过继双挂显示开关，默认开。
 // 开=本人挂承嗣父、生父下另挂「出继」副本（兼祧每位嗣父下都挂）；关=只挂承嗣父一边。只影响显示。
 // 本批只带后端读取（详情子女栏/亲属区随开关同步）；设置页开关与各视图接线在世系筛选批补齐。

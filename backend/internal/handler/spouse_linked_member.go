@@ -31,8 +31,11 @@ type spouseChild struct {
 	// 归属口径：explicit=生母记录明确指向本配偶/关联成员；
 	// inferred=未记生母、按所属成员唯一配偶推定（单配偶家庭）。
 	Attribution string `json:"attribution"`
-	// 过继关系（相对本配偶）：嗣父/嗣母/养父/养母；亲生为空
+	// 过继关系（相对本配偶）：嗣父/嗣母/养父/养母/义父/义母…；亲生为空
 	AdoptKind string `json:"adopt_kind,omitempty"`
+	// 养/义/嗣子女的生父母名字（与成员详情子女栏同口径一并显示）
+	BirthFatherName string `json:"birth_father_name,omitempty"`
+	BirthMotherName string `json:"birth_mother_name,omitempty"`
 	// 子女的配偶（儿媳/女婿）：夫妻互链一环，点进其配偶页
 	Spouses []spouseRelationPerson `json:"spouses"`
 }
@@ -280,33 +283,41 @@ func spouseChildrenOf(db *sql.DB, s *Spouse, ownerName string, linkedID int64) (
 			personIDs[linkedID] = true
 		}
 		resolvedLinks := dbpkg.ResolveSpouseLinkedMembers(db)
-		rows, err := db.Query(`SELECT a.member_id, COALESCE(a.kind,'嗣父'), COALESCE(a.father_id,0),
+		rows, err := db.Query(`SELECT a.member_id, COALESCE(NULLIF(TRIM(a.kind),''),'嗣父'), COALESCE(a.father_id,0),
 			COALESCE(a.mother_id,0), COALESCE(a.mother_spouse_id,0), COALESCE(a.mother_spouse_id,0),
 			ch.surname, ch.given_name, ch.name, ch.gender, ch.generation,
-			COALESCE(ch.father_id,0), COALESCE(ch.mother_id,0), COALESCE(ch.mother_spouse_id,0)
+			COALESCE(ch.father_id,0), COALESCE(ch.mother_id,0), COALESCE(ch.mother_spouse_id,0),
+			COALESCE(NULLIF(bf.name,''), bf.surname || bf.given_name, ''),
+			COALESCE(ch.birth_father_text,''),
+			COALESCE(NULLIF(bm.name,''), bm.surname || bm.given_name,
+				NULLIF(bms.name,''), bms.surname || bms.given_name, '')
 			FROM member_adoptions a JOIN members ch ON ch.id = a.member_id
 			LEFT JOIN spouses ms ON ms.id = a.mother_spouse_id
-			WHERE COALESCE(a.kind,'嗣父') IN ('嗣父','养父')
+			LEFT JOIN members bf ON bf.id = ch.father_id
+			LEFT JOIN members bm ON bm.id = ch.mother_id
+			LEFT JOIN spouses bms ON bms.id = ch.mother_spouse_id
+			WHERE COALESCE(NULLIF(TRIM(a.kind),''),'嗣父') <> '嗣祖'
 			ORDER BY ch.gender DESC, ch.id`)
 		if err == nil {
 			for rows.Next() {
 				var ch spouseChild
-				var kind string
+				var kind, birthFatherText string
 				var aFather, aMother, aMotherSpouse, aMotherLinked int64
 				if rows.Scan(&ch.ID, &kind, &aFather, &aMother, &aMotherSpouse, &aMotherLinked,
 					&ch.Surname, &ch.GivenName, &ch.Name, &ch.Gender, &ch.Generation,
-					&ch.FatherID, &ch.MotherID, &ch.MotherSpouseID) != nil {
+					&ch.FatherID, &ch.MotherID, &ch.MotherSpouseID,
+					&ch.BirthFatherName, &birthFatherText, &ch.BirthMotherName) != nil {
 					continue
 				}
-				aMotherLinked = resolvedLinks[aMotherLinked] // 读时归一
-				motherLabel := "嗣母"
-				if kind == "养父" {
-					motherLabel = "养母"
+				if ch.BirthFatherName == "" {
+					ch.BirthFatherName = strings.TrimSpace(birthFatherText)
 				}
+				aMotherLinked = resolvedLinks[aMotherLinked] // 读时归一
+				motherLabel := adoptMotherLabel(kind)
 				rel := ""
 				switch {
 				case personIDs[aFather]:
-					rel = kind
+					rel = adoptFatherLabel(kind)
 				case personIDs[aMother] || personIDs[aMotherLinked] || aMotherSpouse == s.ID:
 					rel = motherLabel
 				case aFather == s.MemberID && aMother == 0 && aMotherSpouse == 0 &&
@@ -316,14 +327,15 @@ func spouseChildrenOf(db *sql.DB, s *Spouse, ownerName string, linkedID int64) (
 					rel = motherLabel
 				case (aMother == s.MemberID || aMotherLinked == s.MemberID) && aFather == 0 &&
 					linkedID > 0 && isSoleSpousePerson(db, linkedID, s.MemberID):
-					rel = kind
+					rel = adoptFatherLabel(kind)
 				}
 				if rel == "" {
 					continue
 				}
 				if !dualHang {
-					bioKnown := (rel == "嗣父" || rel == "养父") && ch.FatherID != 0 ||
-						(rel == "嗣母" || rel == "养母") && (ch.MotherID != 0 || ch.MotherSpouseID != 0)
+					fatherSide := rel == adoptFatherLabel(rel)
+					bioKnown := fatherSide && ch.FatherID != 0 ||
+						!fatherSide && (ch.MotherID != 0 || ch.MotherSpouseID != 0)
 					if bioKnown {
 						continue
 					}
@@ -332,6 +344,8 @@ func spouseChildrenOf(db *sql.DB, s *Spouse, ownerName string, linkedID int64) (
 					for i := range children {
 						if children[i].ID == ch.ID && children[i].AdoptKind == "" {
 							children[i].AdoptKind = rel
+							children[i].BirthFatherName = ch.BirthFatherName
+							children[i].BirthMotherName = ch.BirthMotherName
 						}
 					}
 					continue

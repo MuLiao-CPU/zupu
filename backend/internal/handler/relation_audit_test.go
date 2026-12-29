@@ -75,12 +75,12 @@ func TestKinRelationsAuditDynamic(t *testing.T) {
 	if _, r := relOf(12, 10, false); r != "生父" {
 		t.Fatalf("开关关继子应显生父: %q", r)
 	}
-	// 出继子双挂：生父页标出继、嗣父页正常儿子；开关关嗣父页不显
+	// 出继子双挂：生父页标出继、嗣父页标类型嗣子；开关关嗣父页不显
 	if _, r := relOf(10, 12, true); r != "儿子（出继）" {
 		t.Fatalf("生父页出继子: %q", r)
 	}
-	if _, r := relOf(11, 12, true); r != "儿子" {
-		t.Fatalf("嗣父页继子: %q", r)
+	if _, r := relOf(11, 12, true); r != "嗣子" {
+		t.Fatalf("嗣父页继子应标嗣子: %q", r)
 	}
 	if _, r := relOf(11, 12, false); r != "" {
 		t.Fatalf("开关关嗣父页不应显继子: %q", r)

@@ -168,7 +168,7 @@
               <template v-for="items in [relations[group]]" :key="group">
               <span class="relation-label">{{ group }}：</span>
               <span v-for="r in items" :key="r.member_id || ('sp'+r.spouse_id)" class="relation-tag clickable" @click="r.spouse_id ? goSpouse(r.spouse_id) : r.member_id ? goMember(r.member_id) : null">
-                {{ r.name }}<small v-if="r.relation !== group">({{ r.relation }})</small>
+                {{ r.name }}<small v-if="r.relation !== group">({{ r.relation }})</small><small v-if="group === '子女' && relationBirthText(r)" class="relation-birth">{{ relationBirthText(r) }}</small>
               </span>
               </template>
             </div>
@@ -239,7 +239,9 @@
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
             <span class="child-sub">{{ ch.generation_word ? `字辈${ch.generation_word}` : '' }} {{ ch.gender === 1 ? '儿子' : ch.gender === 2 ? '女儿' : genderText(ch.gender) }}</span>
             <span class="child-sub" v-if="childMother(ch)">{{ childMother(ch).label }} <span class="clickable" @click="childMother(ch).memberId ? goMember(childMother(ch).memberId) : goSpouse(childMother(ch).spouseId)">{{ childMother(ch).name }}</span></span>
-            <el-tag v-if="ch.child_adopt_kind" size="small" :type="ch.child_adopt_kind === '出继' ? 'info' : 'warning'" style="margin-left:6px">{{ ch.child_adopt_kind === '出继' ? '出继' : (ch.child_adopt_kind === '养父' || ch.child_adopt_kind === '养母' ? (ch.gender === 2 ? '义女' : '义子') : (ch.gender === 2 ? '嗣女' : '嗣子')) }}</el-tag>
+            <!-- 养/义/嗣子女：类型标签之外生父母名字也显示 -->
+            <span class="child-sub" v-for="bp in childBirthParentsFor(ch)" :key="bp.label">{{ bp.label }} <span v-if="bp.memberId || bp.spouseId" class="clickable" @click="bp.memberId ? goMember(bp.memberId) : goSpouse(bp.spouseId)">{{ bp.name }}</span><span v-else>{{ bp.name }}</span></span>
+            <el-tag v-if="ch.child_adopt_kind" size="small" :type="ch.child_adopt_kind === '出继' ? 'info' : 'warning'" style="margin-left:6px">{{ childAdoptLabel(ch) }}</el-tag>
             <el-tag v-if="childSideLabel(ch)" size="small" :type="ch.lineage_side === '嗣父' ? 'warning' : 'info'" style="margin-left:6px">{{ childSideLabel(ch) }}</el-tag>
           </div>
           <!-- 承嗣祖辈名下：嗣孙Y（多位用「、」） -->
@@ -499,6 +501,7 @@ import { isRuzhui, ruzhuiWife, ruzhuiSuspectWife } from '../utils/ruzhui'
 import { normalizeMemberGeneration } from '../utils/memberGeneration'
 import { sortSpousesByOrder, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, spouseTypeRank, spouseOrderRange } from '../utils/spouseStatus'
 import { spouseDisplayType } from '../utils/sonInLaw'
+import { childAdoptLabel, childBirthParents, relationBirthParents } from '../utils/childAdoptDisplay'
 
 const buildId = __BUILD_ID__ || 'dev'
 const acctPw = ref({ visible: false, name: '', password: '' })
@@ -1008,6 +1011,22 @@ function childMother(ch) {
     return { label: '生母', memberId: ch.mother_id, name: getMemberName(ch.mother_id) }
   }
   return null
+}
+// 养/义/嗣子女补显示生父母名字（与类型标签一并；本人/已显示母亲不重复）
+function childBirthParentsFor(ch) {
+  return childBirthParents(ch, {
+    selfId: Number(memberId),
+    selfName: member.name || ((member.surname || '') + (member.given_name || '')),
+    nameOf: (id) => {
+      const p = (allMembers.value || []).find(m => Number(m.id) === Number(id))
+      return p ? (p.name || ((p.surname || '') + (p.given_name || ''))) : ''
+    },
+    shownMother: childMother(ch)
+  })
+}
+// 亲属「子女」模块：养/义/嗣子女条目后带生父母名字
+function relationBirthText(r) {
+  return relationBirthParents(r, Number(memberId)).map(x => `${x.label}${x.name}`).join('·')
 }
 // 该配偶子女数（查询时推导）：生母指向本配偶，或唯一配偶时未记生母的子女
 function spouseChildCount(sp) {
@@ -1741,6 +1760,7 @@ onMounted(async () => {
 .relation-label { color: #8c5a3c; font-weight: 500; white-space: nowrap; }
 .relation-tag { background: #f7f0e8; padding: 2px 10px; border-radius: 12px; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 .relation-tag small { color: #8c5a3c; font-size: 11px; }
+.relation-tag small.relation-birth { margin-left: 2px; }
 .relation-tag:hover { background: #e8d5b8; }
 .media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
 .media-item { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
