@@ -25,11 +25,16 @@ func TestSpouseDetailRelations(t *testing.T) {
 		(102, 21, '张', '子二', '张子二', 2, 100, 0, 0, '内纪', '本生'),
 		(200, 20, '张', '乙', '张乙', 1, 10, 0, 0, '内纪', '本生'),
 		(201, 21, '张', '子五', '张子五', 1, 200, 0, 0, '内纪', '本生'),
-		(202, 21, '张', '子六', '张子六', 1, 200, 0, 2002, '内纪', '本生')`)
+		(202, 21, '张', '子六', '张子六', 1, 200, 0, 2002, '内纪', '本生'),
+		(500, 20, '张', '女甲', '张女甲', 2, 10, 11, 0, '内纪', '本生'),
+		(501, 21, '张', '外孙', '张外孙', 1, 0, 500, 0, '内纪', '本生')`)
 	mustExec(t, database, `INSERT INTO spouses (id, member_id, surname, given_name, name, type, sort_order) VALUES
 		(1001, 100, '王', '氏', '王氏', '正配', 1),
 		(2001, 200, '李', '氏', '李氏', '正配', 1),
-		(2002, 200, '赵', '氏', '赵氏', '继配', 2)`)
+		(2002, 200, '赵', '氏', '赵氏', '继配', 2),
+		(5001, 500, '陈', '婿', '陈婿', '正配', 1),
+		(1011, 101, '孙', '媳', '孙媳', '正配', 1),
+		(1021, 102, '周', '婿', '周婿', '正配', 1)`)
 
 	sh := &SpouseHandler{DB: database}
 	get := func(id int64) spouseDetailResponse {
@@ -87,18 +92,44 @@ func TestSpouseDetailRelations(t *testing.T) {
 		t.Fatalf("赵氏页生母未记应单列 201: %+v", rZhao.ChildrenMotherUnrecorded)
 	}
 
-	// 查询推导不写库：单配偶子女读时推定归属（inferred），库中 mother_spouse_id 不变；
-	// 双配偶未记子女仍不硬分
+	// 查询时推导不写库：多次拉取后子女 mother_spouse_id 仍为 0，
+	// 王氏页子女仍以 inferred 标注展示，存量数据零修改即生效
 	r = get(1001)
-	if got := childMap(r.Children); len(got) != 2 {
-		t.Fatalf("王氏页子女应为 2 人: %+v", r.Children)
+	if got := childMap(r.Children); got[101] != "inferred" || got[102] != "inferred" || len(got) != 2 {
+		t.Fatalf("王氏页子女应为推定归属: %+v", r.Children)
 	}
-	var ms101 int64
-	if err := database.QueryRow(`SELECT COALESCE(mother_spouse_id,0) FROM members WHERE id=101`).Scan(&ms101); err != nil {
-		t.Fatal(err)
+	for _, cid := range []int64{101, 102} {
+		var ms int64
+		if err := database.QueryRow(`SELECT COALESCE(mother_spouse_id,0) FROM members WHERE id=?`, cid).Scan(&ms); err != nil {
+			t.Fatal(err)
+		}
+		if ms != 0 {
+			t.Fatalf("推导不应写库: member %d mother_spouse_id=%d", cid, ms)
+		}
 	}
-	if ms101 != 0 {
-		t.Fatalf("单配偶推定不应写库: mother_spouse_id=%d", ms101)
+	// 儿媳/女婿互链：儿子101之妻孙媳称儿媳，女儿102之夫周婿称女婿
+	inlaw := map[int64]spouseRelationPerson{}
+	for _, ch := range r.Children {
+		if len(ch.Spouses) == 1 {
+			inlaw[ch.ID] = ch.Spouses[0]
+		}
+	}
+	if inlaw[101].Label != "儿媳" || inlaw[101].ID != 1011 || inlaw[101].Name != "孙媳" ||
+		inlaw[102].Label != "女婿" || inlaw[102].ID != 1021 || inlaw[102].Name != "周婿" {
+		t.Fatalf("儿媳/女婿关系不对: %+v", inlaw)
+	}
+	// 入赘口径随妻：陈婿页所属成员称妻子、其父母称岳父/岳母，
+	// 子501生母为妻子成员、生父未记，按唯一配偶推定归陈婿名下
+	rChen := get(5001)
+	if rChen.OwnerMember == nil || rChen.OwnerMember.Label != "妻子" || rChen.OwnerMember.Name != "张女甲" {
+		t.Fatalf("陈婿页妻子关系不对: %+v", rChen.OwnerMember)
+	}
+	if len(rChen.OwnerParents) != 2 || rChen.OwnerParents[0].Label != "岳父" ||
+		rChen.OwnerParents[1].Label != "岳母" {
+		t.Fatalf("陈婿页岳父母关系不对: %+v", rChen.OwnerParents)
+	}
+	if got := childMap(rChen.Children); got[501] != "inferred" || len(got) != 1 {
+		t.Fatalf("陈婿页子女应为外孙推定归属: %+v", rChen.Children)
 	}
 	var ms201 int64
 	if err := database.QueryRow(`SELECT COALESCE(mother_spouse_id,0) FROM members WHERE id=201`).Scan(&ms201); err != nil {
@@ -122,7 +153,7 @@ func TestSpouseDetailRelations(t *testing.T) {
 	for _, sp := range list {
 		counts[sp.ID] = sp.ChildrenCount
 	}
-	if counts[1001] != 2 || counts[2001] != 0 || counts[2002] != 1 {
+	if counts[1001] != 2 || counts[2001] != 0 || counts[2002] != 1 || counts[5001] != 1 {
 		t.Fatalf("配偶列表子女数不对: %v", counts)
 	}
 }

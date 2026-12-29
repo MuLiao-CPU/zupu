@@ -27,8 +27,9 @@
           <span v-else style="color:#909399">在婚</span>
         </template>
       </el-table-column>
-      <el-table-column label="所属成员" width="140">
+      <el-table-column label="丈夫/妻子" width="170">
         <template #default="s">
+          <span class="owner-role">{{ ownerRole(s.row.member_id) }}</span>
           <router-link :to="`/member/${s.row.member_id}`" class="member-link">{{ getMemberName(s.row.member_id) }}</router-link>
         </template>
       </el-table-column>
@@ -86,6 +87,10 @@ async function load() {
   }
 }
 
+function ownerRole(id) {
+  const m = allMembers.value.find(x => x.id === id)
+  return m && m.gender === 1 ? '丈夫' : m && m.gender === 2 ? '妻子' : '配偶'
+}
 function getMemberName(id) {
   const m = allMembers.value.find(x => x.id === id)
   return m ? (m.name || (m.surname || '') + (m.given_name || '')) : `ID:${id}`
@@ -112,6 +117,7 @@ onMounted(load)
 .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .count { color: #909399; font-size: 13px; }
 .era { color: #8c5a3c; font-size: 12px; margin-left: 4px; }
+.owner-role { color: #8c5a3c; margin-right: 6px; }
 .member-link { color: #3a3226; text-decoration: none; }
 .member-link:hover { color: #8c5a3c; text-decoration: underline; }
 .table-responsive { overflow-x: auto; -webkit-overflow-scrolling: touch; }

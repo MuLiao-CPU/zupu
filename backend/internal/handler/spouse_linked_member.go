@@ -31,6 +31,8 @@ type spouseChild struct {
 	// 归属口径：explicit=生母记录明确指向本配偶/关联成员；
 	// inferred=未记生母、按所属成员唯一配偶推定（单配偶家庭）。
 	Attribution string `json:"attribution"`
+	// 子女的配偶（儿媳/女婿）：夫妻互链一环，点进其配偶页
+	Spouses []spouseRelationPerson `json:"spouses"`
 }
 
 // spouseRelationPerson 配偶页关联关系中的一个人（配偶成员/公婆/岳父母）。
@@ -247,7 +249,51 @@ func spouseChildrenOf(db *sql.DB, s *Spouse, ownerName string, linkedID int64) (
 			scan(qu.q, qu.args, "unrecorded", &unrecorded)
 		}
 	}
+	// 儿媳/女婿：子女名下的配偶记录，称呼按子女性别（子之妻=儿媳，
+	// 女之夫=女婿），链接到其配偶页，夫妻互链闭环。
+	fillChildSpouses(db, children)
+	fillChildSpouses(db, unrecorded)
 	return children, unrecorded
+}
+
+// fillChildSpouses 给子女列表补其配偶（儿媳/女婿）
+func fillChildSpouses(db *sql.DB, list []spouseChild) {
+	if len(list) == 0 {
+		return
+	}
+	byChild := map[int64]int{}
+	for i := range list {
+		list[i].Spouses = []spouseRelationPerson{}
+		byChild[list[i].ID] = i
+	}
+	rows, err := db.Query(`SELECT id, member_id, COALESCE(name,''), COALESCE(surname,''),
+		COALESCE(given_name,'') FROM spouses ORDER BY sort_order, id`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sid, mid int64
+		var name, surname, givenName string
+		if rows.Scan(&sid, &mid, &name, &surname, &givenName) != nil {
+			continue
+		}
+		i, ok := byChild[mid]
+		if !ok {
+			continue
+		}
+		label := "配偶"
+		switch list[i].Gender {
+		case 1:
+			label = "儿媳"
+		case 2:
+			label = "女婿"
+		}
+		list[i].Spouses = append(list[i].Spouses, spouseRelationPerson{
+			ID: sid, Kind: "spouse", Label: label,
+			Name: personName(name, surname, givenName),
+		})
+	}
 }
 
 // spouseOwnerRelations 配偶页关联关系：所属成员（丈夫/妻子）与其父母

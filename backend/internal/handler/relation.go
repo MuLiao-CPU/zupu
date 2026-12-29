@@ -35,7 +35,7 @@ func (h *MemberHandler) Relations(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, collectKin(idx, self).finish())
+	c.JSON(http.StatusOK, collectKinDual(idx, self, AdoptionDualHang(h.DB)).finish())
 }
 
 // addRelation 添加一位亲属（单点查询；批量场景请用 buildKinIndex/collectKin）
