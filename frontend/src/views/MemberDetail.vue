@@ -2,6 +2,14 @@
   <div class="member-detail">
     <el-button @click="$router.back()" style="margin-bottom: 16px">← 返回</el-button>
 
+    <!-- 首次提示（只显示一次）：先辈全部已故按钮在页面最底部右下角 -->
+    <el-alert v-if="showAncestorsTip" type="info" show-icon closable class="ancestors-tip" @close="dismissAncestorsTip">
+      <template #title>
+        「此人先辈全部已故」按钮在页面最底部右下角
+        <el-button size="small" text type="primary" @click="locateAncestorsBtn">定位按钮</el-button>
+      </template>
+    </el-alert>
+
     <el-row :gutter="16">
       <!-- 左侧主体 -->
       <el-col :xs="24" :md="16">
@@ -261,7 +269,7 @@
       </el-col>
     </el-row>
 
-    <div v-if="canEdit()" class="ancestors-deceased">
+    <div v-if="canEdit()" ref="ancestorsBtnRef" class="ancestors-deceased" :class="{ 'ancestors-highlight': ancestorsHighlight }">
       <el-button size="small" text type="warning" :loading="ancestorsBusy" @click="markAncestorsDeceased">此人先辈全部已故</el-button>
     </div>
 
@@ -946,6 +954,21 @@ async function markDeceased() {
 }
 // 此人先辈全部已故：先 dry-run 计数确认
 const ancestorsBusy = ref(false)
+// 首次打开详情页提示按钮位置，只显示一次（localStorage 标记；关闭或定位后写入）
+const ANCESTORS_TIP_KEY = 'ancestorsDeceasedTipShown'
+const showAncestorsTip = ref(canEdit() && !localStorage.getItem(ANCESTORS_TIP_KEY))
+const ancestorsBtnRef = ref(null)
+const ancestorsHighlight = ref(false)
+function dismissAncestorsTip() {
+  localStorage.setItem(ANCESTORS_TIP_KEY, '1')
+  showAncestorsTip.value = false
+}
+function locateAncestorsBtn() {
+  dismissAncestorsTip()
+  ancestorsBtnRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  ancestorsHighlight.value = true
+  setTimeout(() => { ancestorsHighlight.value = false }, 2000)
+}
 async function markAncestorsDeceased() {
   ancestorsBusy.value = true
   try {
@@ -1822,7 +1845,9 @@ onMounted(async () => {
 .diff-old { color: #c45656; }
 .diff-new { color: #67c23a; }
 .hz-inline { display: flex; align-items: center; gap: 4px; width: 100%; }
-.ancestors-deceased { text-align: right; margin-top: 4px; }
+.ancestors-deceased { text-align: right; margin-top: 4px; padding: 4px 8px; border-radius: 6px; transition: background .3s, box-shadow .3s; }
+.ancestors-tip { margin-bottom: 16px; }
+.ancestors-highlight { background: #fdf6ec; box-shadow: 0 0 0 2px #e6a23c; }
 </style>
 
 <style scoped>
