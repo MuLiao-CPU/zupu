@@ -26,11 +26,13 @@ type ChuiZhuSpouse struct {
 	MaritalStatus string `json:"marital_status"` // 婚姻状态（原值：""/在婚/丧偶/离婚/改嫁/未详）
 	MaritalMark   string `json:"marital_mark"`   // 显示括注：卒 / 离 / 改适 / 未详 / 空
 	SortOrder     int    `json:"sort_order"`     // 婚次（第 N 任）
-	BirthDeath    string `json:"birth_death"`    // 生X卒Y
+	BirthDeath    string `json:"birth_death"`    // 生X卒Y（含时辰；标记型已故无具体卒时只写「卒」）
+	Deceased      bool   `json:"deceased"`       // 已故（卒四列任一非空，含已故/失考等标记）：垂珠生卒开关开时姓名旁「卒」标
 	Bio           string `json:"bio"`            // 生平条目正文
 	// 女儿配偶的「入赘 / 女婿」标记：""=未标 / 入赘 / 女婿（谱书行传在关系字后括注：配 某（入赘）、赘婿某）
 	SonInLawType      string `json:"son_in_law_type"`
-	BirthDeathNoDeath string `json:"birth_death_no_death"` // 垂珠「显示卒年」关时用：只生年（+葬地），无卒年/寿数
+	BirthDeathNoDeath string `json:"birth_death_no_death"` // 旧字段兼容：只生年，无卒年/寿数
+	Burial            string `json:"burial"`               // 葬地独立下发，不随生卒开关隐藏
 }
 
 // ChuiZhuMember 垂珠体单个成员
@@ -40,7 +42,8 @@ type ChuiZhuMember struct {
 	Rel                    string          `json:"rel"` // 關係格：長子/次子/三子…（父僅一子作「子」）
 	Rank                   string          `json:"rank"`
 	Zihao                  string          `json:"zihao"`
-	BirthDeath             string          `json:"birth_death"`
+	BirthDeath             string          `json:"birth_death"`                // 生X卒Y（含时辰；标记型已故无具体卒时只写「卒」）
+	Deceased               bool            `json:"deceased"`                   // 已故（卒四列任一非空，含已故/失考等标记）：垂珠生卒开关开时姓名旁「卒」标
 	BirthDeathShort        string          `json:"birth_death_short"`          // 圖上生卒簡式（只到年）
 	BirthDeathNoDeath      string          `json:"birth_death_no_death"`       // 垂珠「显示卒年」关时行传用：只生年，无卒年/寿数
 	BirthDeathShortNoDeath string          `json:"birth_death_short_no_death"` // 同上，图上简式
@@ -841,15 +844,13 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 			MaritalStatus: normalizeMaritalStatus(s.maritalStatus),
 			MaritalMark:   spouseMaritalMark(effMarital),
 			SortOrder:     s.sortOrder,
-			BirthDeath: spouseBirthDeath(
-				birthDeathWithAge(formatBirthDeathCN(s.birth, s.birthLunar, s.birthGanzhi, s.birthEra, s.birthHour, s.birthCal,
-					s.death, s.deathLunar, s.deathGanzhi, s.deathEra, s.deathHour, s.deathCal, dateDisplayMode),
-					lifespanFromYears(s.birth, s.death), s.bio),
-				s.burial),
-			BirthDeathNoDeath: spouseBirthDeath(
-				formatBirthDeathCN(s.birth, s.birthLunar, s.birthGanzhi, s.birthEra, s.birthHour, s.birthCal,
-					"", "", "", "", "", "", dateDisplayMode),
-				s.burial),
+			BirthDeath: birthDeathWithAge(formatBirthDeathCN(s.birth, s.birthLunar, s.birthGanzhi, s.birthEra, s.birthHour, s.birthCal,
+				s.death, s.deathLunar, s.deathGanzhi, s.deathEra, s.deathHour, s.deathCal, dateDisplayMode),
+				lifespanFromYears(s.birth, s.death), s.bio),
+			BirthDeathNoDeath: formatBirthDeathCN(s.birth, s.birthLunar, s.birthGanzhi, s.birthEra, s.birthHour, s.birthCal,
+				"", "", "", "", "", "", dateDisplayMode),
+			Deceased:     isDeceasedFields(s.death, s.deathLunar, s.deathGanzhi, s.deathEra),
+			Burial:       formatBurial(s.burial),
 			Bio:          stripBurialClause(s.bio, s.burial),
 			SonInLawType: s.sonInLawType,
 		})
@@ -877,6 +878,7 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 		BirthDeathNoDeath: formatBirthDeathCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra, n.birthHour, n.birthCal,
 			"", "", "", "", "", "", dateDisplayMode),
 		BirthDeathShortNoDeath: formatBirthDeathShort(n.birth, n.birthEra, "", "", "", "", n.birthCal, "", dateDisplayMode),
+		Deceased:               isDeceasedFields(n.death, n.deathLunar, n.deathGanzhi, n.deathEra),
 		Spouse:                 formatSpouseOld(n.spouses, int(n.gender)),
 		Burial:                 formatBurial(n.burial),
 		Children:               formatChildren(len(bioSons)),
@@ -891,11 +893,14 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 		Span:                   n.span,
 		NoHeir:                 n.noHeir,
 		LostContact:            n.lostContact,
-		BirthKnown:             n.birth != "",
-		DeathKnown:             n.death != "",
-		BurialKnown:            n.burial != "",
-		BirthStr:               birthOnlyCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra, n.birthHour, n.birthCal, dateDisplayMode),
-		DeathStr:               deathOnlyCN(n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.deathHour, n.deathCal, dateDisplayMode),
+		// 已知 = 有具体日期（四列任一非标记值）；旧口径只看公历列，年号/农历/干支
+		// 具体日期会被误判未知，标记型已故（death_gregorian='已故'）又被误判已知。
+		// 是否已故（含标记）看 Deceased，不与「卒时已知」混为一谈。
+		BirthKnown:  hasConcreteLife(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra),
+		DeathKnown:  hasConcreteDeath(n.death, n.deathLunar, n.deathGanzhi, n.deathEra),
+		BurialKnown: n.burial != "",
+		BirthStr:    birthOnlyCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra, n.birthHour, n.birthCal, dateDisplayMode),
+		DeathStr:    deathOnlyCN(n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.deathHour, n.deathCal, dateDisplayMode),
 	}
 }
 
@@ -1036,11 +1041,24 @@ func deathUnknown(greg, era string) bool {
 	return isDeathMarkText(greg) || isDeathMarkText(era)
 }
 
-// hasConcreteDeath 是否有具体去世日期（公历年份/农历/年号/干支任一非标记值）。
-// 只有「已故/失考/不详」等标记、没有具体日期 = 标记型已故：谱面不写
-// 「卒失考/卒年不详」这类空标记（属主定论 2026-12-29，批量设已故后满图空标记）。
+// isDeceasedFields 是否已故：卒四列（公历/农历/干支/年号）任一非空，
+// 含「已故/失考」等标记，与前端 utils/deceased.js isDeceased 同口径。
+// 垂珠生卒开关开时据此显示「卒」标；关时前端不取生卒文本也不画标。
+func isDeceasedFields(greg, lunar, ganzhi, era string) bool {
+	for _, v := range []string{greg, lunar, ganzhi, era} {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasConcreteLife 是否有具体日期（公历年份/农历/年号/干支任一非标记值）。
+// 只有「已故/失考/不详」等标记、没有具体日期 = 标记型已故：不写
+// 「卒失考/卒年不详」，但垂珠生卒开关开时要写裸「卒」标（属主 2026-12-29
+// 实测：多数人只有已故标记、不写卒标则开关开/关看起来毫无区别）。
 // 标记与具体日期并存的老数据按具体日期显示，不再被标记盖掉。
-func hasConcreteDeath(greg, lunar, ganzhi, era string) bool {
+func hasConcreteLife(greg, lunar, ganzhi, era string) bool {
 	if y := yearOf(greg); y != "" {
 		return true
 	}
@@ -1051,6 +1069,10 @@ func hasConcreteDeath(greg, lunar, ganzhi, era string) bool {
 		}
 	}
 	return false
+}
+
+func hasConcreteDeath(greg, lunar, ganzhi, era string) bool {
+	return hasConcreteLife(greg, lunar, ganzhi, era)
 }
 
 func yearOf(s string) string {
@@ -1124,12 +1146,17 @@ func formatBirthDeathCN(gBirth, lBirth, zBirth, eBirth, bHour, bCal, gDeath, lDe
 	if s := lifePartCN(gBirth, lBirth, zBirth, eBirth, bHour, bCal, dateDisplayMode); s != "" {
 		parts = append(parts, "生"+s)
 	}
-	// 标记型已故（已故/失考等、无具体去世日期）不写「卒失考」空标记；
-	// 有具体去世日期才写卒年（标记与具体日期并存时按具体日期）。
+	// 有具体去世日期写卒时（含时辰，标记与具体日期并存时按具体日期）；
+	// 标记型已故（已故/失考等、无具体去世日期）不写「卒失考」，只写裸「卒」标——
+	// 本串只在垂珠生卒开关开时被前端取用（关时整段不显示），故开关开必须看得出已故。
 	if hasConcreteDeath(gDeath, lDeath, zDeath, eDeath) {
 		if s := lifePartCN(gDeath, lDeath, zDeath, eDeath, dHour, dCal, dateDisplayMode); s != "" {
 			parts = append(parts, "卒"+s)
+		} else if isDeceasedFields(gDeath, lDeath, zDeath, eDeath) {
+			parts = append(parts, "卒")
 		}
+	} else if isDeceasedFields(gDeath, lDeath, zDeath, eDeath) {
+		parts = append(parts, "卒")
 	}
 	return strings.Join(parts, "。")
 }
@@ -1262,13 +1289,18 @@ func formatBirthDeathShort(gBirth, eBirth, gDeath, lDeath, zDeath, eDeath, bCal,
 	if s := shortYear(eBirth, gBirth, bCal, dateDisplayMode); s != "" {
 		parts = append(parts, "生"+s)
 	}
-	// 标记型已故不写「卒失考」；有具体去世日期才写（年号是标记时退回公历/农历年份）
+	// 有具体去世日期写卒年（年号是标记时退回公历/农历年份）；标记型已故
+	// 不写「卒失考」，只写裸「卒」标（与 formatBirthDeathCN 同口径，开关开才取用）
 	if hasConcreteDeath(gDeath, lDeath, zDeath, eDeath) {
 		if s := shortYear(eDeath, gDeath, dCal, dateDisplayMode); s != "" {
 			parts = append(parts, "卒"+s)
 		} else if i := strings.Index(lDeath, "年"); i > 0 {
 			parts = append(parts, "卒"+strings.TrimSpace(lDeath[:i])+"年") // 只有农历具体卒年：简式取农历年份
+		} else if isDeceasedFields(gDeath, lDeath, zDeath, eDeath) {
+			parts = append(parts, "卒") // 具体日期只在干支等简式取不到的列：至少留卒标，不整段消失
 		}
+	} else if isDeceasedFields(gDeath, lDeath, zDeath, eDeath) {
+		parts = append(parts, "卒")
 	}
 	return strings.Join(parts, "。")
 }

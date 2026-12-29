@@ -18,7 +18,7 @@
       <el-switch v-model="tocEditing" size="small" class="no-print" /></span>
       <span class="toolbar-group"><span class="hint">配偶名稱</span>
       <el-switch v-model="spouseShowName" size="small" class="no-print" @change="onSpouseShowNameChange" /></span>
-      <span class="toolbar-group" :title="showBirthDeath ? '生卒显示中：有具体日期（含时辰）才写，无具体日期者不写裸「卒/失考」' : '生卒已隐藏：图/行传/配偶格生年卒年都不显示'"><span class="hint">生卒</span>
+      <span class="toolbar-group" :title="showBirthDeath ? '生卒显示中：生时、卒时（含时辰）与已故者「卒」标都显示' : '生卒已隐藏：图/行传/配偶格生时、卒时与「卒」标都不显示'"><span class="hint">生卒</span>
       <el-switch v-model="showBirthDeath" size="small" class="no-print" @change="onShowBirthDeathChange" /><span class="hint">{{ birthDeathStatusText(showBirthDeath) }}</span></span>
       <span class="toolbar-group"><span class="hint">無母歸正配</span>
       <el-switch v-model="motherDefault" size="small" class="no-print" @change="onMotherDefaultChange" /></span>
@@ -113,7 +113,7 @@
                       </div>
                       <div class="members">
                         <div v-for="m in g.members" :key="m.id" class="memb" :data-mid="m.id">
-                          <div class="m-name">{{ m.name }}</div>
+                          <div class="m-name">{{ m.name }}<span v-if="showBirthDeath && m.deceased" class="dead-badge">卒</span></div>
                           <div class="m-detail">
                             <template v-for="(d, di) in detailColsOf(m)" :key="di">
                               <div v-if="d.t === 'text'" class="d-col"><TcyText :text="d.v" /></div>
@@ -239,7 +239,7 @@
                   <div class="part left">
                     <div class="members">
                       <div v-for="(c, ci) in r.left" :key="'left' + ci" class="memb" :class="{ cont: !c.showName }">
-                        <div v-if="c.showName" class="m-name">{{ c.m.name }}</div>
+                        <div v-if="c.showName" class="m-name">{{ c.m.name }}<span v-if="showBirthDeath && c.m.deceased" class="dead-badge">卒</span></div>
                         <div class="m-detail">
                           <template v-for="(d, di) in c.cols" :key="di">
                             <div v-if="d.t === 'text'" class="d-col"><TcyText :text="d.v" /></div>
@@ -265,7 +265,7 @@
                     </div>
                     <div class="members">
                       <div v-for="(c, ci) in r.right" :key="'right' + ci" class="memb" :class="{ cont: !c.showName }">
-                        <div v-if="c.showName" class="m-name">{{ c.m.name }}</div>
+                        <div v-if="c.showName" class="m-name">{{ c.m.name }}<span v-if="showBirthDeath && c.m.deceased" class="dead-badge">卒</span></div>
                         <div class="m-detail">
                           <template v-for="(d, di) in c.cols" :key="di">
                             <div v-if="d.t === 'text'" class="d-col"><TcyText :text="d.v" /></div>
@@ -313,7 +313,7 @@
                          :data-spouse="p.spouse ? '1' : null">
                       <div class="p-gen" :class="{ filled: p.gen }">{{ p.gen ? cnNum(p.gen) + '世' : '' }}</div>
                       <div class="p-rel"><span class="rel2" v-if="relParts(p.rel).f" :style="{ fontSize: relFs(p.rel) }"><span class="rel2-f">{{ relParts(p.rel).f }}</span><span class="rel2-r" v-if="relParts(p.rel).r">{{ relParts(p.rel).r }}</span></span></div>
-                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : null"><span class="p-v">{{ p.name }}</span></div>
+                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : null"><span class="p-v">{{ p.name }}</span><span v-if="showBirthDeath && p.dead" class="dead-badge">卒</span></div>
                       <div class="p-text"><TcyText :text="p.text" /><span v-if="p.src" class="p-src"><TcyText :text="p.src" /></span></div>
                     </div>
                     <div v-for="b in sh.leftBlank" :key="'blb' + b" class="p-col blank">
@@ -328,7 +328,7 @@
                          :data-spouse="p.spouse ? '1' : null">
                       <div class="p-gen" :class="{ filled: p.gen }">{{ p.gen ? cnNum(p.gen) + '世' : '' }}</div>
                       <div class="p-rel"><span class="rel2" v-if="relParts(p.rel).f" :style="{ fontSize: relFs(p.rel) }"><span class="rel2-f">{{ relParts(p.rel).f }}</span><span class="rel2-r" v-if="relParts(p.rel).r">{{ relParts(p.rel).r }}</span></span></div>
-                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : null"><span class="p-v">{{ p.name }}</span></div>
+                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : null"><span class="p-v">{{ p.name }}</span><span v-if="showBirthDeath && p.dead" class="dead-badge">卒</span></div>
                       <div class="p-text"><TcyText :text="p.text" /><span v-if="p.src" class="p-src"><TcyText :text="p.src" /></span></div>
                     </div>
                     <div v-for="b in sh.rightBlank" :key="'brb' + b" class="p-col blank">
@@ -470,7 +470,7 @@
                         <div v-else class="bd-ph">{{ (sh.bio.name || '傳').slice(0, 1) }}</div>
                       </div>
                       <div class="bd-name">
-                        {{ sh.bio.name }}
+                        {{ sh.bio.name }}<span v-if="showBirthDeath && bioDeceased(sh.bio)" class="dead-badge">卒</span>
                         <span class="bd-zihao" v-if="bioZiHao(sh.bio)">{{ bioZiHao(sh.bio) }}</span>
                       </div>
                       <div class="bd-meta" v-if="bioInfoLine(sh.bio)">{{ bioInfoLine(sh.bio) }}</div>
@@ -586,7 +586,7 @@ import { lostContactText } from '../utils/memberFlags'
 import { displayBirthRaw, displayDeathRaw } from '../utils/dateFormat'
 import { relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark, spouseStatusLabel, spouseOrderNo } from '../utils/spouseStatus'
-import { spouseMaritalSuffix } from '../utils/sonInLaw'
+import { spouseMaritalSuffix, sonInLawLabel } from '../utils/sonInLaw'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import ShrinePage from '../components/book/ShrinePage.vue'
 import GravePage from '../components/book/GravePage.vue'
@@ -827,7 +827,7 @@ const tocEditing = ref(false)  // 目錄排序模式（此模式下點條目不�
 // 譜書「配偶名稱」開關（伺服器設定，預設關）：關 = 傳統「王氏」；開 = 配偶本人姓名「王秀兰」。
 // 只影響譜書渲染（垂珠體圖上配偶列 / 行傳配偶列 / 世系圖配偶列），不影響成員管理與世系圖頁。
 const spouseShowName = ref(false)
-const showBirthDeath = showBirthDeathState // 垂珠「生卒」开关直接绑全视图共享状态（键 chuizhu_show_death_year，默认开；关 = 图/行传/配偶格生年卒年都不显示；不再自存一份与别处分叉）
+const showBirthDeath = showBirthDeathState // 垂珠「生卒」开关直接绑全视图共享状态（键 chuizhu_show_death_year，默认开；开 = 五世一图/世系图/行传生时、卒时（含时辰）与已故「卒」标都显示，关 = 都不显示；不再自存一份与别处分叉）
 const compoundSurnames = ref([])
 // 無母歸正配（伺服器設定，預設關）：子女沒填生母時，單配偶自動歸她 / 多配偶歸正配。只影響連線分組。
 const motherDefault = ref(false)
@@ -1184,24 +1184,40 @@ const DETAIL_PER_COL = 8    // 字号保持 24px，一列 8 字（行高 0.95、
 function splitCol(text) {
   return sliceVerticalText(text, DETAIL_PER_COL)
 }
+// 生卒文本兜底：后端 birth_death 已含生时/卒时（含时辰），标记型已故只写裸「卒」；
+// 若拿到旧后端文本（只有生年、deceased 已下发），前端补「卒」标，不让开关开也看不出已故。
+// 调用处一律先过 showBirthDeath 开关：关时整段不取，生时/卒时/卒标都不显示。
+function withDeadMark(text, deceased) {
+  const t = String(text || '')
+  if (!deceased || t.includes('卒')) return t
+  return t ? t + '。卒' : '卒'
+}
 // 圖上配偶列文案：關 = 後端既有「配王氏 / 女婿王氏」；開 = 「配王秀兰」。
 // 關係字由後端下發：女性成員（女兒）的配偶是 入赘/女婿（未標=女婿），男性配偶沿用配/繼配/側室；
-// 括注只補婚姻狀態（入赘/女婿 已在關係字裡，不重複）。
+// 括注補婚姻狀態（入赘/女婿 已在關係字裡，不重複）；生卒开关开且配偶已故再补「卒」标
+// （后端 m.spouse 不带卒标、开关关时原样用它，不会泄漏已故信息）。
 // 用後端同時下發的 personal_name，切換開關時不必重新請求接口，直接重排即可。
 function spouseBookText(m) {
-  if (!spouseShowName.value) return m.spouse
   const sps = Array.isArray(m.spouses) ? m.spouses : []
+  const needDead = showBirthDeath.value && sps.some((x) => x.deceased)
+  if (!spouseShowName.value && !needDead) return m.spouse
   if (!sps.length) return m.spouse
   return sps.map((s) => {
-    const n = s.personal_name || s.name || ''
+    const n = spouseShowName.value ? (s.personal_name || s.name || '') : (s.name || '')
+    if (!n) return ''
+    const tags = []
+    // 男性成员配偶的入赘/女婿括注后端 m.spouse 里有、重构时保留；女儿配偶关系字已含，不重复
+    if (s.rel !== '入赘' && s.rel !== '女婿' && sonInLawLabel(s)) tags.push(sonInLawLabel(s))
     const mark = spouseMaritalMark(s)
-    return n ? (s.rel || '配') + n + spouseMaritalSuffix(s, mark) : ''
+    if (mark) tags.push(mark)
+    if (showBirthDeath.value && s.deceased) tags.push('卒')
+    return (s.rel || '配') + n + (tags.length ? '（' + tags.join('·') + '）' : '')
   }).join('')
 }
 function fields(m) {
   const raw = []
   if (m.zihao) raw.push(m.zihao)
-  const bdShort = showBirthDeath.value ? (m.birth_death_short || m.birth_death) : ''
+  const bdShort = showBirthDeath.value ? withDeadMark(m.birth_death || m.birth_death_short, m.deceased) : '' // 开：完整生时/卒时含月日时辰 + 卒标；关：整段不显示
   if (bdShort) raw.push(bdShort)
   const spText = spouseBookText(m)
   if (spText) raw.push(spText)
@@ -1217,7 +1233,7 @@ function bioText(m) {
   if (m.zihao) a.push(m.zihao)
   // 遷居外地失聯：生殁葬「缺啥補啥 + 失考」（確知項不重複列）；其餘照常
   if (m.lost_contact) a.push(lostTxt(m))
-  else if (showBirthDeath.value && m.birth_death) a.push(m.birth_death)
+  else if (showBirthDeath.value) { const bd = withDeadMark(m.birth_death, m.deceased); if (bd) a.push(bd) }
   if (m.burial) a.push(m.burial)
   // 出繼/入繼/養子（嗣父、養父）
   if (m.adopt) a.push(m.adopt)
@@ -1239,7 +1255,8 @@ function childText(m) {
 // 行傳配偶格正文：生卒。生平
 function spouseText(s) {
   const a = []
-  if (showBirthDeath.value && s.birth_death) a.push(s.birth_death)
+  if (showBirthDeath.value) { const bd = withDeadMark(s.birth_death, s.deceased); if (bd) a.push(bd) }
+  if (s.burial) a.push(s.burial) // 葬地独立于生卒开关，关闭生卒不连带隐藏
   if (s.bio) a.push(s.bio)
   return a.join('。')
 }
@@ -1444,13 +1461,18 @@ function bioZiHao(b) {
   return [b.zi ? '字' + b.zi : '', b.hao ? '號' + b.hao : ''].filter(Boolean).join('　')
 }
 
+// 傳記人物是否已故：卒三列任一非空（含已故/失考标记）
+function bioDeceased(b) {
+  return !!(b && (String(b.death_gregorian || '').trim() || String(b.death_lunar || '').trim() || String(b.death_era || '').trim()))
+}
 // 傳記小字履歷行：性別 / 生卒 / 籍貫現居 / 身份職銜 / 職業 / 榮譽（只列有值的）
 function bioInfoLine(b) {
   const a = []
   if (b.gender) a.push(b.gender)
   const bt = displayBirthRaw(b)
   const dt = displayDeathRaw(b)
-  if (showBirthDeath.value && (bt || dt)) a.push([bt ? '生 ' + bt : '生年未詳', dt ? '殁 ' + dt : ''].filter(Boolean).join('　')) // 标记型已故不补「卒年未詳」
+  // 开：生时/卒时照写，标记型已故补裸「卒」（不写「卒年未詳」）；关：整段不写
+  if (showBirthDeath.value && (bt || dt || bioDeceased(b))) a.push([bt ? '生 ' + bt : (dt ? '生年未詳' : ''), dt ? '殁 ' + dt : (bioDeceased(b) ? '卒' : '')].filter(Boolean).join('　'))
   if (b.native_place) a.push('籍貫 ' + b.native_place)
   if (b.current_place) a.push('現居 ' + b.current_place)
   if (b.title) a.push(b.title)
@@ -1650,14 +1672,14 @@ const bioCols = computed(() => {
   const out = []
   ;[...gens.keys()].sort((a, b) => a - b).forEach((gen) => {
     gens.get(gen).forEach((m) => {
-      out.push({ key: 'm' + (m.uid || m.id), id: m.id, gen, rel: m.rel || '', name: m.name, text: bioText(m),
+      out.push({ key: 'm' + (m.uid || m.id), id: m.id, gen, rel: m.rel || '', name: m.name, text: bioText(m), dead: !!m.deceased,
                  foot: sourceFoot(sourceMap.value, m.id, '據：') })
       ;(m.spouses || []).forEach((s, i) => {
         const spName = spouseShowName.value ? (s.personal_name || s.name) : s.name
         const spMark = spouseMaritalMark(s)
         // 关系字由后端按所属成员性别给：女儿配偶 = 入赘/女婿（未标=女婿）；男性配偶 = 配/繼配/側室；
         // 这里只补婚姻状态括注（入赘/女婿 不重复括注）
-        out.push({ key: 's' + m.id + '_' + i, id: 0, gen: 0, rel: (s.rel || '配') + spouseMaritalSuffix(s, spMark), name: spName, text: spouseText(s), foot: '', spouse: true, maritalLabel: spouseStatusLabel(s), orderNo: spouseOrderNo(s, i) })
+        out.push({ key: 's' + m.id + '_' + i, id: 0, gen: 0, rel: (s.rel || '配') + spouseMaritalSuffix(s, spMark), name: spName, text: spouseText(s), foot: '', spouse: true, dead: !!s.deceased, maritalLabel: spouseStatusLabel(s), orderNo: spouseOrderNo(s, i) })
       })
       const ct = childText(m)
       if (ct) out.push({ key: 'c' + m.id, id: 0, gen: 0, rel: '', name: '', text: ct, foot: '' })
@@ -1888,7 +1910,7 @@ function buildSheets() {
         key: it.key + '#' + ci, cid: it.key, chunk: ci, cont: ci > 0,
         id: ci === 0 ? it.id : 0, gen: ci === 0 ? it.gen : 0,
         rel: ci === 0 ? it.rel : '', name: ci === 0 ? it.name : '',
-        spouse: ci === 0 ? it.spouse : false,
+        spouse: ci === 0 ? it.spouse : false, dead: ci === 0 ? !!it.dead : false,
         text: c.text, src: c.src,
       })
     })
@@ -2450,7 +2472,7 @@ async function onShowBirthDeathChange(v) {
   const on = !!v
   try {
     await saveShowBirthDeath(on)
-    ElMessage.success(on ? '垂珠已显示生卒' : '垂珠已隐藏生卒（生年卒年都不显示）')
+    ElMessage.success(on ? '垂珠已显示生卒（生时、卒时与卒标）' : '垂珠已隐藏生卒（生时、卒时与卒标都不显示）')
   } catch (e) {
     showBirthDeath.value = on // 本地生效，不回滚
     ElMessage.warning((on ? '垂珠已显示生卒' : '垂珠已隐藏生卒') + '（本地生效，服务器保存失败）')
@@ -2774,6 +2796,14 @@ onBeforeUnmount(() => {
 .m-name { writing-mode: vertical-rl; text-orientation: upright;
           font-family: "KaiTi", "STKaiti", "Kaiti SC", "楷体", serif; font-size: 28px; font-weight: 700;
           line-height: 1; letter-spacing: 2px; padding: 0 3px; }
+/* 已故「卒」标：生卒开关开时姓名旁小方块（与树图 DEAD_MARK 同色 #6f6251/#fffdf6）；
+   竖排姓名内横排小标，只占姓名列纵向一格、不撑宽（量测/分页宽度口径不变），关时不渲染。 */
+.dead-badge { display: inline-block; writing-mode: horizontal-tb; text-orientation: mixed;
+              background: #6f6251; color: #fffdf6; border-radius: 3px;
+              font-size: 13px; font-weight: 700; line-height: 1; letter-spacing: 0;
+              padding: 2px 3px; margin: 3px 0 0 4px; vertical-align: middle; }
+.p-name .dead-badge { margin: 0 0 0 2px; flex: 0 0 auto; font-size: 11px; padding: 2px; }
+.bd-name .dead-badge { font-size: 18px; margin: 0 0 0 8px; }
 
 /* 詳情：每字段一豎列，列由右往左排 */
 .m-detail { display: flex; flex-direction: row-reverse; align-items: stretch; gap: 2px;

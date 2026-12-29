@@ -29,7 +29,7 @@ func TestChuiZhuSpouseTraditionalName(t *testing.T) {
 	}
 }
 
-// 垂珠「显示卒年」关时用的无卒年文本：只生年，无卒年/寿数，葬地保留。
+// 垂珠「显示卒年」关时用的无卒年文本：只生年，无卒年/寿数；葬地独立字段下发。
 func TestChuiZhuNoDeathText(t *testing.T) {
 	n := &chuiZhuNode{
 		id: 1, name: "李甲", birth: "1950", death: "1985", burial: "祖茔",
@@ -51,7 +51,37 @@ func TestChuiZhuNoDeathText(t *testing.T) {
 	if sp.Name != "王氏" || sp.PersonalName != "王秀兰" {
 		t.Errorf("配偶传统/本人姓名: %q / %q", sp.Name, sp.PersonalName)
 	}
-	if strings.Contains(sp.BirthDeathNoDeath, "卒") || !strings.Contains(sp.BirthDeathNoDeath, "葬祖茔") {
-		t.Errorf("配偶无卒年文本应去卒留葬: %q", sp.BirthDeathNoDeath)
+	if strings.Contains(sp.BirthDeathNoDeath, "卒") || strings.Contains(sp.BirthDeathNoDeath, "葬") || !strings.Contains(sp.Burial, "祖茔") {
+		t.Errorf("配偶无卒年文本应去卒去葬、葬地独立下发: %q / %q", sp.BirthDeathNoDeath, sp.Burial)
+	}
+	if !m.Deceased || !sp.Deceased || !m.DeathKnown {
+		t.Errorf("具体卒年应下发 deceased/death_known: m=%+v sp=%+v", m, sp)
+	}
+}
+
+// 标记型已故（批量设已故 death_era='已故'、无具体日期）：垂珠接口必须下发
+// deceased=true 且生卒文本带裸「卒」标，否则生卒开关开/关在垂珠毫无区别（问题3）。
+// 无卒年文本（旧字段）仍不得带卒；在世者不得带卒标。
+func TestChuiZhuMarkerDeceased(t *testing.T) {
+	n := &chuiZhuNode{
+		id: 1, name: "李甲", birthEra: "一九五〇", deathEra: "已故",
+		spouses: []chuiZhuSpouse{{id: 2, name: "王氏", deathEra: "失考"}},
+	}
+	m := chuiZhuToMember(n, "auto")
+	if !m.Deceased || m.DeathKnown {
+		t.Errorf("标记型已故 deceased 应 true、death_known 应 false: %+v", m)
+	}
+	if !strings.Contains(m.BirthDeath, "卒") || strings.Contains(m.BirthDeath, "失考") || !strings.Contains(m.BirthDeathShort, "卒") {
+		t.Errorf("标记型已故生卒应带卒标不带失考: bd=%q short=%q", m.BirthDeath, m.BirthDeathShort)
+	}
+	if strings.Contains(m.BirthDeathNoDeath, "卒") || strings.Contains(m.BirthDeathShortNoDeath, "卒") {
+		t.Errorf("无卒年文本不应含卒: %q / %q", m.BirthDeathNoDeath, m.BirthDeathShortNoDeath)
+	}
+	if len(m.Spouses) != 1 || !m.Spouses[0].Deceased || m.Spouses[0].BirthDeath != "卒" {
+		t.Errorf("标记型已故配偶应下发 deceased 且生卒=卒: %+v", m.Spouses)
+	}
+	alive := chuiZhuToMember(&chuiZhuNode{id: 3, name: "李乙", birth: "1980"}, "auto")
+	if alive.Deceased || strings.Contains(alive.BirthDeath, "卒") || strings.Contains(alive.BirthDeathShort, "卒") {
+		t.Errorf("在世者不应带卒标: %+v", alive)
 	}
 }
