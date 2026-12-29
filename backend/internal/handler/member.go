@@ -43,6 +43,7 @@ type Member struct {
 	Adoptions         []Adoption         `json:"adoptions"`                  // 过继/收养关系（嗣父/养父，可多个；兼祧＝多个嗣父）
 	AdoptFatherID     int64              `json:"adopt_father_id"`            // 承嗣父（首个「嗣父」，没有则「养父」）——树图双向挂载用
 	AdoptKind         string             `json:"adopt_kind"`                 // 承嗣关系：「嗣父」/「养父」
+	ChildAdoptKind    string             `json:"child_adopt_kind,omitempty"` // 只读（子女列表）：本人是该父的嗣子/义子时为「嗣父」/「养父」
 	SonID             int64              `json:"son_id"`                     // 外纪：选儿子联动，非DB字段
 	AccountPassword   string             `json:"account_password,omitempty"` // 新增成员时按姓名算出的初始密码（非DB字段，仅在创建响应里返回；账号在首次登录时才建）
 	BirthCalendar     string             `json:"birth_calendar"`             // "solar" or "lunar"：录入/显示口径
@@ -143,12 +144,12 @@ func (h *MemberHandler) List(c *gin.Context) {
 	// 批量附加过继关系（树图要用「承嗣父」做双向挂载）
 	if len(members) > 0 {
 		adoptByMember := map[int64][]Adoption{}
-		if ars, aerr := h.DB.Query(`SELECT a.id, a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.mother_id,0), COALESCE(mo.name,''), COALESCE(a.kind,'嗣父'), COALESCE(a.note,'')
-			FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id LEFT JOIN members mo ON mo.id = a.mother_id ORDER BY a.member_id, a.sort_order, a.id`); aerr == nil {
+		if ars, aerr := h.DB.Query(`SELECT a.id, a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), CASE WHEN mo.id IS NOT NULL THEN COALESCE(a.mother_id,0) ELSE 0 END, CASE WHEN ms.id IS NOT NULL THEN COALESCE(a.mother_spouse_id,0) WHEN ms2.id IS NOT NULL THEN COALESCE(a.mother_id,0) ELSE 0 END, COALESCE(NULLIF(ms.name,''), NULLIF(ms2.name,''), mo.name, ''), COALESCE(a.kind,'嗣父'), COALESCE(a.note,'')
+			FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id LEFT JOIN members mo ON mo.id = a.mother_id AND mo.gender = 2 LEFT JOIN spouses ms ON ms.id = a.mother_spouse_id AND (COALESCE(a.father_id,0)=0 OR ms.member_id = a.father_id) LEFT JOIN spouses ms2 ON ms2.id = a.mother_id AND ms2.member_id = a.father_id AND mo.id IS NULL ORDER BY a.member_id, a.sort_order, a.id`); aerr == nil {
 			for ars.Next() {
 				var mid int64
 				var a Adoption
-				if ars.Scan(&a.ID, &mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherName, &a.Kind, &a.Note) == nil {
+				if ars.Scan(&a.ID, &mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherSpouseID, &a.MotherName, &a.Kind, &a.Note) == nil {
 					markAdoptionReadFields(mid, &a)
 					adoptByMember[mid] = append(adoptByMember[mid], a)
 				}
@@ -317,16 +318,17 @@ func (h *MemberHandler) Create(c *gin.Context) {
 
 // Adoption 过继/收养关系（一人可多条：兼祧＝多个嗣父；养子＝养父）
 type Adoption struct {
-	ID         int64  `json:"id"`          // 关系主键（配对颜色按它稳定取模；编辑保存保留原 id）
-	MemberID   int64  `json:"member_id"`   // 只读：被过继者（member_adoptions.member_id）
-	FatherID   int64  `json:"father_id"`   // 嗣父/养父/嗣祖（本谱成员 id，0＝谱外）
-	FatherName string `json:"father_name"` // 只读：联表取的名字
-	FatherText string `json:"father_text"` // 谱外对象的姓名/出处
-	MotherID   int64  `json:"mother_id"`   // 嗣母/养母（本谱成员 id，0=未填）
-	MotherName string `json:"mother_name"` // 只读：联表取的名字
-	Kind       string `json:"kind"`        // 嗣父 / 养父 / 嗣祖
-	Note       string `json:"note"`
-	RelKey     string `json:"rel_key"` // 只读：稳定键 member_id|father_id|kind|father_text（缺 id 时的兜底色号）
+	ID             int64  `json:"id"`               // 关系主键（配对颜色按它稳定取模；编辑保存保留原 id）
+	MemberID       int64  `json:"member_id"`        // 只读：被过继者（member_adoptions.member_id）
+	FatherID       int64  `json:"father_id"`        // 嗣父/养父/嗣祖（本谱成员 id，0＝谱外）
+	FatherName     string `json:"father_name"`      // 只读：联表取的名字
+	FatherText     string `json:"father_text"`      // 谱外对象的姓名/出处
+	MotherID       int64  `json:"mother_id"`        // 嗣母/养母（本谱女性成员 id，0=未填；配偶型嗣母见 MotherSpouseID）
+	MotherSpouseID int64  `json:"mother_spouse_id"` // 嗣母/养母（嗣父配偶的 spouses.id，0=未填）
+	MotherName     string `json:"mother_name"`      // 只读：联表取的名字（配偶优先，其次女性成员）
+	Kind           string `json:"kind"`             // 嗣父 / 养父 / 嗣祖
+	Note           string `json:"note"`
+	RelKey         string `json:"rel_key"` // 只读：稳定键 member_id|father_id|kind|father_text（缺 id 时的兜底色号）
 }
 
 // adoptionRelKey 稳定配对键：一次过继 = member_id + father_id + kind（谱外再把 father_text 带上区分）
@@ -369,6 +371,34 @@ func (m *Member) fillAdoptFather() {
 			return
 		}
 	}
+}
+
+// sanitizeAdoptionMother 校验嗣母/养母两个 id 的口径，杜绝把配偶 id 当成员 id 存：
+//   - mother_spouse_id 必须是嗣父本人的配偶，否则清掉；
+//   - mother_id 必须是女性成员；若它其实是嗣父配偶的 spouses.id（旧版编辑页的误写），挪到 mother_spouse_id；
+//   - 指向男性/不存在成员的 mother_id 清掉，宁可空着也不显示无关的人。
+func sanitizeAdoptionMother(tx *sql.Tx, a Adoption) (motherID, motherSpouseID int64) {
+	motherID, motherSpouseID = a.MotherID, a.MotherSpouseID
+	if motherSpouseID > 0 {
+		var owner int64
+		if err := tx.QueryRow(`SELECT member_id FROM spouses WHERE id = ?`, motherSpouseID).Scan(&owner); err != nil || owner != a.FatherID {
+			motherSpouseID = 0
+		}
+	}
+	if motherID > 0 {
+		var gender int
+		err := tx.QueryRow(`SELECT COALESCE(gender,0) FROM members WHERE id = ?`, motherID).Scan(&gender)
+		if err != nil || gender != 2 {
+			if motherSpouseID == 0 && a.FatherID > 0 {
+				var owner int64
+				if err := tx.QueryRow(`SELECT member_id FROM spouses WHERE id = ?`, motherID).Scan(&owner); err == nil && owner == a.FatherID {
+					motherSpouseID = motherID
+				}
+			}
+			motherID = 0
+		}
+	}
+	return motherID, motherSpouseID
 }
 
 // saveAdoptions 保存某成员的过继/收养关系（整体替换），并把「第一个本谱嗣父」回写到
@@ -432,13 +462,14 @@ func saveAdoptionsTx(tx *sql.Tx, memberID int64, list []Adoption) {
 				}
 			}
 		}
+		motherID, motherSpouseID := sanitizeAdoptionMother(tx, a)
 		if reuseID > 0 {
 			used[reuseID] = true
-			tx.Exec(`UPDATE member_adoptions SET father_id=?, father_text=?, kind=?, mother_id=?, note=?, sort_order=? WHERE id=? AND member_id=?`,
-				a.FatherID, ft, kind, a.MotherID, strings.TrimSpace(a.Note), order, reuseID, memberID)
+			tx.Exec(`UPDATE member_adoptions SET father_id=?, father_text=?, kind=?, mother_id=?, mother_spouse_id=?, note=?, sort_order=? WHERE id=? AND member_id=?`,
+				a.FatherID, ft, kind, motherID, motherSpouseID, strings.TrimSpace(a.Note), order, reuseID, memberID)
 		} else {
-			tx.Exec(`INSERT INTO member_adoptions (member_id, father_id, father_text, kind, mother_id, note, sort_order)
-				VALUES (?,?,?,?,?,?,?)`, memberID, a.FatherID, ft, kind, a.MotherID, strings.TrimSpace(a.Note), order)
+			tx.Exec(`INSERT INTO member_adoptions (member_id, father_id, father_text, kind, mother_id, mother_spouse_id, note, sort_order)
+				VALUES (?,?,?,?,?,?,?,?)`, memberID, a.FatherID, ft, kind, motherID, motherSpouseID, strings.TrimSpace(a.Note), order)
 		}
 		order++
 		if kind == "嗣父" && a.FatherID > 0 && firstFoster == 0 {
@@ -456,10 +487,10 @@ func saveAdoptionsTx(tx *sql.Tx, memberID int64, list []Adoption) {
 // loadAdoptions 读取某成员的全部过继/收养关系（含嗣父姓名）
 func loadAdoptions(db *sql.DB, memberID int64) []Adoption {
 	out := []Adoption{}
-	rows, err := db.Query(`SELECT a.id, a.father_id, COALESCE(m.name,''), a.father_text, COALESCE(a.mother_id,0), COALESCE(mo.name,''), a.kind, a.note
+	rows, err := db.Query(`SELECT a.id, a.father_id, COALESCE(m.name,''), a.father_text, CASE WHEN mo.id IS NOT NULL THEN COALESCE(a.mother_id,0) ELSE 0 END, CASE WHEN ms.id IS NOT NULL THEN COALESCE(a.mother_spouse_id,0) WHEN ms2.id IS NOT NULL THEN COALESCE(a.mother_id,0) ELSE 0 END, COALESCE(NULLIF(ms.name,''), NULLIF(ms2.name,''), mo.name, ''), a.kind, a.note
 		FROM member_adoptions a
 		LEFT JOIN members m ON m.id = a.father_id
-		LEFT JOIN members mo ON mo.id = a.mother_id
+		LEFT JOIN members mo ON mo.id = a.mother_id AND mo.gender = 2 LEFT JOIN spouses ms ON ms.id = a.mother_spouse_id AND (COALESCE(a.father_id,0)=0 OR ms.member_id = a.father_id) LEFT JOIN spouses ms2 ON ms2.id = a.mother_id AND ms2.member_id = a.father_id AND mo.id IS NULL
 		WHERE a.member_id = ? ORDER BY a.sort_order, a.id`, memberID)
 	if err != nil {
 		return out
@@ -467,7 +498,7 @@ func loadAdoptions(db *sql.DB, memberID int64) []Adoption {
 	defer rows.Close()
 	for rows.Next() {
 		var a Adoption
-		if rows.Scan(&a.ID, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherName, &a.Kind, &a.Note) == nil {
+		if rows.Scan(&a.ID, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherSpouseID, &a.MotherName, &a.Kind, &a.Note) == nil {
 			markAdoptionReadFields(memberID, &a)
 			out = append(out, a)
 		}

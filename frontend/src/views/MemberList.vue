@@ -479,10 +479,10 @@ async function loadFatherSpouses(fid) {
   return fatherSpouseCache.value[fid]
 }
 async function onAdoptFatherChange(a) {
-  a.mother_id = null
+  a.mother_id = null; a.mother_spouse_id = null
   const list = await loadFatherSpouses(a.father_id)
   const main = list.find(x => x.type === '正配') || list[0]
-  if (main) a.mother_id = main.id
+  if (main) a.mother_spouse_id = main.id
   syncClanTypeByAdoption()
 }
 
@@ -505,7 +505,7 @@ function removeAdoption(i) {
 
 function addAdoption() {
   if (!Array.isArray(editForm.adoptions)) editForm.adoptions = []
-  editForm.adoptions.push({ father_id: null, mother_id: null, father_text: '', kind: '嗣父', note: '' })
+  editForm.adoptions.push({ father_id: null, mother_id: null, mother_spouse_id: null, father_text: '', kind: '嗣父', note: '' })
 }
 
 // 编辑统一走「成员资料页」那一个编辑弹窗（那里有生年/卒年、房支、DNA 等全部字段）。
@@ -539,7 +539,7 @@ function _legacyOpenEdit(row) {
   editForm.father_id = editForm.father_id || null
   editForm.mother_id = editForm.mother_id || null
   editForm.mother_spouse_id = editForm.mother_spouse_id || null
-  editForm.adoptions.forEach(a => { a.father_id = a.father_id || null; a.mother_id = a.mother_id || null })
+  editForm.adoptions.forEach(a => { a.father_id = a.father_id || null; a.mother_id = a.mother_id || null; a.mother_spouse_id = a.mother_spouse_id || null })
   editVisible.value = true
 }
 
@@ -600,7 +600,7 @@ async function saveMember() {
   // 选择框空着是 null，提交前统一回 0
   ;['father_id', 'mother_id', 'mother_spouse_id', 'son_id'].forEach(k => { if (!payload[k]) payload[k] = 0 })
   if (Array.isArray(payload.adoptions)) {
-    payload.adoptions = payload.adoptions.map(a => ({ ...a, father_id: a.father_id || 0, mother_id: a.mother_id || 0 }))
+    payload.adoptions = payload.adoptions.map(a => ({ ...a, father_id: a.father_id || 0, mother_id: a.mother_id || 0, mother_spouse_id: a.mother_spouse_id || 0 }))
   }
   payload.name = (payload.surname || '') + (payload.given_name || '')
   // 房支规范化：未选择时清空 branch_id 与 branch 文本（避免旧文本被后端重新匹配）

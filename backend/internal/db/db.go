@@ -627,6 +627,9 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		// 老数据为 0，仍按 lineage_side 老口径（空/生父→本房，嗣父→主嗣父房）兼容显示。
 		`ALTER TABLE members ADD COLUMN lineage_adoption_id INT DEFAULT 0`,
 		`ALTER TABLE member_adoptions ADD COLUMN mother_id INT DEFAULT 0`,
+		// 嗣母/养母多为嗣父的配偶（spouses 行，不是 members 行）：单独存配偶 id，
+		// 旧版误把配偶 id 写进 mother_id，详情联表 members 显示成无关男性（读取时归一，不改老数据）
+		`ALTER TABLE member_adoptions ADD COLUMN mother_spouse_id INT DEFAULT 0`,
 		// 出继/入继：生父在谱外时记文本（如「城东王氏 王某某」）
 		`ALTER TABLE members ADD COLUMN birth_father_text VARCHAR(128) DEFAULT ''`,
 		// 时辰（子丑寅…亥，空=不详）与卒日历标识（lunar/solar，决定详情页与行傳按哪种历显示）
@@ -696,6 +699,7 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		father_text VARCHAR(128) DEFAULT '',
 		kind VARCHAR(16) DEFAULT '嗣父',
 		mother_id INTEGER DEFAULT 0,
+		mother_spouse_id INTEGER DEFAULT 0,
 		note VARCHAR(255) DEFAULT '',
 		sort_order INTEGER DEFAULT 0
 	)`)
@@ -706,6 +710,7 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		SELECT id, foster_father_id, '嗣父', 0 FROM members
 		WHERE COALESCE(foster_father_id,0) > 0
 		  AND NOT EXISTS (SELECT 1 FROM member_adoptions a WHERE a.member_id = members.id)`)
+	// 注：嗣母旧脏数据（mother_id 误写配偶 id）不在启动时改库，读取时归一显示。
 
 	// 祠宇志/茔墓志图片迁移（幂等）：旧「祠墓」只有单张 photo，把它回填成 photos JSON 数组，
 	// 老数据在祠宇志/茔墓志里也能看到那张图；photo 列本身保留不动（CultureView 仍按单图渲染）。

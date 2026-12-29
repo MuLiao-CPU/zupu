@@ -379,14 +379,14 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 		lite = all
 	}
 	// 过继/收养关系（嗣父、养父、嗣祖）→ 导出的「嗣父」「养父」「嗣祖」三列
-	if ars, err := h.DB.Query(`SELECT a.id, a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.mother_id,0), COALESCE(mo.name,''), COALESCE(a.kind,'嗣父')
-		FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id LEFT JOIN members mo ON mo.id = a.mother_id
+	if ars, err := h.DB.Query(`SELECT a.id, a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), CASE WHEN mo.id IS NOT NULL THEN COALESCE(a.mother_id,0) ELSE 0 END, CASE WHEN ms.id IS NOT NULL THEN COALESCE(a.mother_spouse_id,0) WHEN ms2.id IS NOT NULL THEN COALESCE(a.mother_id,0) ELSE 0 END, COALESCE(NULLIF(ms.name,''), NULLIF(ms2.name,''), mo.name, ''), COALESCE(a.kind,'嗣父')
+		FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id LEFT JOIN members mo ON mo.id = a.mother_id AND mo.gender = 2 LEFT JOIN spouses ms ON ms.id = a.mother_spouse_id AND (COALESCE(a.father_id,0)=0 OR ms.member_id = a.father_id) LEFT JOIN spouses ms2 ON ms2.id = a.mother_id AND ms2.member_id = a.father_id AND mo.id IS NULL
 		ORDER BY a.member_id, a.sort_order, a.id`); err == nil {
 		adoptByMember := map[int64][]Adoption{}
 		for ars.Next() {
 			var mid int64
 			var a Adoption
-			if ars.Scan(&a.ID, &mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherName, &a.Kind) == nil {
+			if ars.Scan(&a.ID, &mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherSpouseID, &a.MotherName, &a.Kind) == nil {
 				markAdoptionReadFields(mid, &a)
 				adoptByMember[mid] = append(adoptByMember[mid], a)
 			}

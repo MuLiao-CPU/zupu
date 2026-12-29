@@ -51,15 +51,16 @@
               <span class="label">{{ a.kind }}</span>
               <span v-if="a.father_id" class="clickable" @click="goMember(a.father_id)">{{ a.father_name || getMemberName(a.father_id) }}</span>
               <span v-else>{{ a.father_text || '—' }}</span>
-              <template v-if="a.mother_id">
+              <template v-if="a.mother_spouse_id || a.mother_id">
                 <span class="label" style="margin-left:8px">{{ a.kind === '养父' ? '养母' : (a.kind === '嗣祖' ? '嗣祖母' : '嗣母') }}</span>
-                <span class="clickable" @click="goMember(a.mother_id)">{{ a.mother_name || getMemberName(a.mother_id) }}</span>
+                <span v-if="a.mother_id" class="clickable" @click="goMember(a.mother_id)">{{ a.mother_name || getMemberName(a.mother_id) }}</span>
+                <span v-else>{{ a.mother_name || '—' }}</span>
               </template>
             </div>
             <!-- 嗣祖：本人是孙辈过继给祖辈承嗣 → 与行传/谱书同口径「出继X为嗣孙」 -->
             <div class="info-item" v-if="zuAdoptText"><span class="label">承嗣</span><span>{{ zuAdoptText }}</span></div>
             <div class="info-item" v-if="member.birth_father_text"><span class="label">生父（谱外）</span><span>{{ member.birth_father_text }}</span></div>
-            <div class="info-item"><span class="label">生父</span><span class="clickable" @click="goMember(member.father_id)">{{ getMemberName(member.father_id) }}</span></div>
+            <div class="info-item"><span class="label">生父</span><span v-if="member.father_id" class="clickable" @click="goMember(member.father_id)">{{ getMemberName(member.father_id) }}</span><span v-else-if="adoptFatherLabel">未记（{{ adoptFatherLabel }}）</span><span v-else>—</span></div>
             <div class="info-item"><span class="label">生母</span><span class="clickable" @click="goMother()">{{ getMotherName() }}</span></div>
             <div class="info-item"><span class="label">籍贯</span><span>{{ member.native_place || '—' }}</span></div>
             <div class="info-item"><span class="label">现居地</span><span>{{ member.current_place || '—' }}</span></div>
@@ -232,6 +233,7 @@
           <div class="child-item" v-for="ch in children" :key="ch.id">
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
             <span class="child-sub">{{ ch.generation_word ? `字辈${ch.generation_word}` : '' }} {{ genderText(ch.gender) }}</span>
+            <el-tag v-if="ch.child_adopt_kind" size="small" type="warning" style="margin-left:6px">{{ ch.child_adopt_kind === '养父' ? '义子' : '嗣子' }}</el-tag>
             <el-tag v-if="childSideLabel(ch)" size="small" :type="ch.lineage_side === '嗣父' ? 'warning' : 'info'" style="margin-left:6px">{{ childSideLabel(ch) }}</el-tag>
           </div>
           <!-- 承嗣祖辈名下：嗣孙Y（多位用「、」） -->
@@ -599,6 +601,13 @@ const zuAdoptText = computed(() => {
   if ((Number(member.father_id) || 0) > 0) return '出继' + who + '为嗣孙'
   if (bio) return '自' + bio + '收养，为' + who + '嗣孙'
   return '出继' + who + '为嗣孙'
+})
+// 生父未记时，父亲栏明确标嗣父/养父（如「养父：某甲」），不空着
+const adoptFatherLabel = computed(() => {
+  const a = (member.adoptions || []).find(x => x.kind === '嗣父' || x.kind === '养父')
+  if (!a) return ''
+  const name = a.father_name || (a.father_id ? getMemberName(a.father_id) : a.father_text)
+  return name ? `${a.kind}：${name}` : ''
 })
 // 承嗣祖辈名下：谁过继给我当嗣孙（adoptions.kind=嗣祖 && father_id=本人）
 const adoptedGrandsons = computed(() => {
@@ -1054,10 +1063,10 @@ async function loadFatherSpouses(fid) {
   return fatherSpouseCache.value[fid]
 }
 async function onAdoptFatherChange(a) {
-  a.mother_id = null
+  a.mother_id = null; a.mother_spouse_id = null
   const list = await loadFatherSpouses(a.father_id)
   const main = list.find(x => x.type === '正配') || list[0]
-  if (main) a.mother_id = main.id
+  if (main) a.mother_spouse_id = main.id
   syncClanTypeByAdoption()
 }
 
@@ -1080,7 +1089,7 @@ function removeAdoption(i) {
 
 function addAdoption() {
   if (!Array.isArray(editForm.adoptions)) editForm.adoptions = []
-  editForm.adoptions.push({ father_id: null, mother_id: null, father_text: '', kind: '嗣父', note: '' })
+  editForm.adoptions.push({ father_id: null, mother_id: null, mother_spouse_id: null, father_text: '', kind: '嗣父', note: '' })
 }
 // 过继/收养说明气泡：点「?」打开/关闭；点页面其它地方也会关闭
 const adoptTipVisible = ref(false)
@@ -1140,7 +1149,7 @@ async function saveMember() {
   // 选择框空着是 null，提交前统一回 0
   ;['father_id', 'mother_id', 'mother_spouse_id', 'son_id'].forEach(k => { if (!payload[k]) payload[k] = 0 })
   if (Array.isArray(payload.adoptions)) {
-    payload.adoptions = payload.adoptions.map(a => ({ ...a, father_id: a.father_id || 0, mother_id: a.mother_id || 0 }))
+    payload.adoptions = payload.adoptions.map(a => ({ ...a, father_id: a.father_id || 0, mother_id: a.mother_id || 0, mother_spouse_id: a.mother_spouse_id || 0 }))
   }
   payload.name = (payload.surname || '') + (payload.given_name || '')
   // 房支规范化：未选择时清空 branch_id 与 branch 文本（避免旧文本被后端重新匹配）
