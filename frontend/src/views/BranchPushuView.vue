@@ -21,6 +21,7 @@
       <el-button v-if="currentFontCustom" class="no-print" size="small" type="danger" plain @click="deleteCurrentFont">删除</el-button>
       <input ref="fontInput" type="file" accept=".ttf,.otf,.woff,.woff2"
              class="font-file-input" @change="onFontFile" />
+      <BirthDeathSwitch @change="v => showBirthDeath = v" />
       <el-button type="primary" @click="exportPDF">🖨️ 打印 / 导出 PDF</el-button>
       <span class="hint no-print">缩放</span>
       <el-button class="no-print" size="small" @click="zoomOut">－</el-button>
@@ -282,6 +283,8 @@ import { compareSiblings } from '../utils/rank'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import { branchCtx } from '../utils/branchContext'
 import InnerTitlePage from '../components/book/InnerTitlePage.vue'
+import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
+const showBirthDeath = ref(true)
 import ColophonPage from '../components/book/ColophonPage.vue'
 import FiveFuChart from '../components/book/FiveFuChart.vue'
 import ShrinePage from '../components/book/ShrinePage.vue'
@@ -807,9 +810,9 @@ function bioMeta(b) {
   const dt = dateDisplayMode.value === 'auto'
     ? [b.death_era, b.death_lunar, b.death_gregorian].filter(Boolean).join(' ')
     : displayDeathRaw(b)
-  if (bt) parts.push('生 ' + bt)
-  if (dt) parts.push('卒 ' + dt)
-  if (!dt && bt) parts.push('在世')
+  if (showBirthDeath.value && bt) parts.push('生 ' + bt)
+  if (showBirthDeath.value && dt) parts.push('卒 ' + dt)
+  if (showBirthDeath.value && !dt && bt) parts.push('在世')
   if (b.native_place) parts.push('籍貫 ' + b.native_place)
   if (b.current_place) parts.push('現居 ' + b.current_place)
   if (b.title) parts.push(b.title)
@@ -1072,8 +1075,8 @@ function detailText(p) {
     }
   }
   if (p.marriedOut) parts.push(`適${p.marriedOut}`)
-  if (p.lifeDates && p.lifeDates !== '生卒未詳') parts.push(p.lifeDates + (p.lifespan ? ` 享年${p.lifespan}歲` : ''))
-  else if (p.lifespan) parts.push(`享年${p.lifespan}歲`)
+  if (showBirthDeath.value && p.lifeDates && p.lifeDates !== '生卒未詳') parts.push(p.lifeDates + (p.lifespan ? ` 享年${p.lifespan}歲` : ''))
+  else if (showBirthDeath.value && p.lifespan) parts.push(`享年${p.lifespan}歲`)
   if (p.burial) parts.push(`葬${p.burial}`)
   if (p.detail) parts.push(p.detail)
   // 无嗣：名下无子女者，资料格末尾注「無嗣」

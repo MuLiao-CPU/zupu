@@ -35,6 +35,7 @@
       <span class="hint">垂珠吊线 · 父子竖线、兄弟横线 · 滚轮/双指缩放 · 拖拽平移 · 点击看详情</span>
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
+    <BirthDeathSwitch @change="v => showBirthDeath = v" />
 
     <div class="canvas-wrap" ref="wrap" @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown" @click="onCanvasClick">
       <!-- 视口变换走外层 HTML stage 的 CSS transform（拖动/缩放不触发整棵 SVG 重排） -->
@@ -178,7 +179,7 @@
           <span class="label">配偶</span>
           <span><span v-for="(s, i) in current.spouses" :key="s.id">{{ s.name }}（{{ spouseDisplayType(s, current.gender, '配') }}{{ spouseMaritalMark(s) ? '·' + spouseStatusLabel(s) : '' }}）<span v-if="i < current.spouses.length - 1">、</span></span></span>
         </div>
-        <div class="row"><span class="label">生卒</span><span>{{ formatLifeDates(current) }}</span></div>
+        <div class="row" v-if="showBirthDeath"><span class="label">生卒</span><span>{{ formatLifeDates(current) }}</span></div>
         <div class="row" v-if="calcAge(current)"><span class="label">年龄</span><span>{{ calcAge(current) }}</span></div>
         <div class="row" v-if="current.biography"><span class="label">生平</span><span class="bio-text">{{ current.biography }}</span></div>
       </div>
@@ -223,6 +224,8 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } 
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
+const showBirthDeath = ref(true)
 import BiographyPopup from '../components/BiographyPopup.vue'
 import { canEdit } from '../utils/auth'
 import { findUnassignedDescendants } from '../utils/branchTree'

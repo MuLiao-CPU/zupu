@@ -44,6 +44,7 @@
       <span class="hint">一行一辈 · 圈内：男排行 / 女「女」/ 配偶「配」 · 标记：失 > 夭 > 入 > 养 > 出 > 赘 > 祧 > 迁 > 止 · 兼祧：入兼 / 收兼 · 女与配偶实心 · 名竖排 · 滚轮缩放 · 拖拽平移 · 点击看详情</span>
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
+    <BirthDeathSwitch @change="v => showBirthDeath = v" />
 
     <div class="canvas-wrap" ref="wrap" v-loading="loading"
          @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown" @click="onCanvasClick">
@@ -188,6 +189,8 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'v
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
+const showBirthDeath = ref(true)
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
 import { bookLayoutErrorText } from '../utils/bookLayoutSafe'
 import { spouseMaritalMark } from '../utils/spouseStatus'

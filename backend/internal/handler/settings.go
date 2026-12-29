@@ -602,7 +602,7 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	// 苏氏垂珠体板块开关「世系圖」：默认开，关时不生成该板块、目录页码重算
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_wushi'), '1')`).Scan(&chuizhuShowWushi)
 	// 苏氏垂珠体板块开关「行傳」：默认开，关时不生成该板块、目录页码重算
-	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_bio'), '1')`).Scan(&chuizhuShowBio)
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_bio'), (SELECT value FROM settings WHERE key = 'chuizhu_show_xingzhuan'), '1')`).Scan(&chuizhuShowBio)
 	// 子女未填生母时是否按「单配偶自动 / 多配偶归正配」推断分组：默认关（不猜母亲，保持旧外观）
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'mother_default'), '0')`).Scan(&motherDefault)
 	// 日期显示口径：三态（auto 按各自记录 / solar 全部公历 / lunar 全部农历），默认 auto

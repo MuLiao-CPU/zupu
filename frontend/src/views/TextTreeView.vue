@@ -3,6 +3,7 @@
     <div class="toolbar">
       <span class="title">纯文字世系图</span>
       <el-checkbox v-model="showGenLabel" label="世代/字辈" size="small" />
+      <el-checkbox v-model="showDeadMark" label="已逝标记" size="small" />
       <el-button size="small" @click="zoomIn">放大</el-button>
       <el-button size="small" @click="zoomOut">缩小</el-button>
       <el-button size="small" @click="zoomReset">复位</el-button>
@@ -23,6 +24,7 @@
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
     <div class="canvas-outer">
+    <BirthDeathSwitch @change="v => showBirthDeath = v" />
       <div ref="wrapRef" class="canvas-wrap"
            @wheel.prevent="onWheel"
            @mousedown="onDown"
@@ -102,8 +104,10 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import api from '../api'
+import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
+const showBirthDeath = ref(true)
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
@@ -129,6 +133,8 @@ const router = useRouter()
 const members = ref([])
 const zoom = ref(1)
 const showGenLabel = ref(true)
+const showDeadMark = ref(localStorage.getItem('text_show_dead_mark') !== '0') // 已逝标记开关，默认显示，本地持久化
+watch(showDeadMark, v => localStorage.setItem('text_show_dead_mark', v ? '1' : '0'))
 const exporting = ref(false)
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 
@@ -597,7 +603,7 @@ const layout = computed(() => {
     const dotY = top + 14 + (markCols[0] ? markCols[0].length : 0) * 14 + 3
     // 姓名文字色：按性别 + 生死（女儿=女儿色系深色 / 已逝更暗；儿子沿用原深墨/已逝灰；见 utils/treePalette）
     // 纯文字连线不加底色；box 只用于「卒」角标定位，不再渲染色块。
-    const dead = isDeceased(n)
+    const dead = showDeadMark.value && isDeceased(n) // 关时不显示已逝标记，文字色按在世
     const nameColor = nameColors(n.gender, dead)
     const box = { x: x - 17, y: top - 5, w: 34, h: Math.max(1, chars.length) * NAME_LH + 10 }
     const node = {
