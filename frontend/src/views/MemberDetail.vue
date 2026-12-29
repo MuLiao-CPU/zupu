@@ -62,6 +62,7 @@
             <div class="info-item" v-if="zuAdoptText"><span class="label">承嗣</span><span>{{ zuAdoptText }}</span></div>
             <div class="info-item" v-if="member.birth_father_text"><span class="label">生父（谱外）</span><span>{{ member.birth_father_text }}</span></div>
             <div class="info-item"><span class="label">生父</span><span v-if="member.father_id" class="clickable" @click="goMember(member.father_id)">{{ getMemberName(member.father_id) }}</span><span v-else-if="adoptFatherLabel">未记（{{ adoptFatherLabel }}）</span><span v-else>—</span></div>
+            <div class="info-item" v-if="hangFatherInLaw"><span class="label">挂靠岳父</span><span class="clickable" @click="goMember(hangFatherInLaw.id)">{{ hangFatherInLaw.name }}</span></div>
             <div class="info-item"><span class="label">生母</span><span v-if="member.mother_id || member.mother_spouse_id || fatherSpouses.length === 1" class="clickable" @click="goMother()">{{ getMotherName() }}<em v-if="!member.mother_id && !member.mother_spouse_id" class="derived-tag">唯一配偶推定</em></span><span v-else>—</span></div>
             <div class="info-item"><span class="label">籍贯</span><span>{{ member.native_place || '—' }}</span></div>
             <div class="info-item"><span class="label">现居地</span><span>{{ member.current_place || '—' }}</span></div>
@@ -604,6 +605,12 @@ const ruzhuiSuspectWifeName = computed(() => {
   const w = ruzhuiSuspectWifeMember.value
   if (!w) return ''
   return w.name || ((w.surname || '') + (w.given_name || '')) || '（无姓名）'
+})
+const hangFatherInLaw = computed(() => {
+  const w = ruzhuiWife(member, allMembers.value) || ruzhuiSuspectWife(member, allMembers.value)
+  if (!w || !w.father_id) return null
+  const f = (allMembers.value || []).find(m => Number(m.id) === Number(w.father_id))
+  return f ? { id: f.id, name: f.name || ((f.surname || '') + (f.given_name || '')) } : null
 })
 const relations = ref({})
 const RELATION_GROUP_ORDER = ['父母', '祖父母', '外祖父母', '曾祖父母', '外曾祖父母', '高祖父', '妻子', '丈夫', '配偶', '岳父母', '公婆', '妻族', '子女', '儿媳女婿', '孙子女', '外孙子女', '曾孙', '外曾孙', '曾外孙', '玄孙', '外玄孙', '玄外孙', '兄弟', '姐妹', '叔伯', '姑姑', '舅舅', '姨', '伯母婶婶', '姑父', '舅母', '姨父', '嫂子弟媳', '姐夫妹夫', '堂伯叔', '堂姑', '表伯叔', '表姑', '堂兄弟姐妹', '姑表兄弟姐妹', '舅表兄弟姐妹', '姨表兄弟姐妹', '侄子', '侄女', '外甥', '外甥女', '堂侄', '表侄', '侄孙']
