@@ -322,8 +322,13 @@ export function buildTree(members, mode, branchId, extraIds, opts = {}) {
 // 构建 zaxchou 完整树（含 root / 谱序 / 字辈）
 export function buildZupuTree(members, gw, name, mode, branchId, extraIds, opts = {}) {
   let zibei = []
+  let zibeiStart = 1
   if (gw && gw.length) {
     try { zibei = JSON.parse(gw[0].words_array || '[]') } catch (e) { /* ignore */ }
+    // 字辈派语起始世代（如 13 世起欣字辈）：必须随树传给传代树，
+    // 否则它按第 1 代对齐，13 世欣字辈会被误判字辈与世系不一致满屏 ⚠。
+    const st = Math.trunc(Number(gw[0].start_generation))
+    if (Number.isFinite(st) && st >= 1) zibeiStart = st
   }
   return {
     id: 'root',
@@ -333,6 +338,7 @@ export function buildZupuTree(members, gw, name, mode, branchId, extraIds, opts 
     mode,
     clan: { ming: name, tang: '', chain: '', yuanzu: '', shizu: '', qianzu: '', origin: '' },
     zibei,
+    zibeiStart,
     memberIndex: (members || []).map(m => ({
       id: 'm' + m.id,
       name: m.name || ((m.surname || '') + (m.given_name || '')),

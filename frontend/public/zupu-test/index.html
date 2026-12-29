@@ -1089,6 +1089,10 @@ function numToCn(n){
   return CN_D[Math.floor(n / 10)] + '十' + (n % 10 ? CN_D[n % 10] : '');
 }
 function genLabel(g){ const v = g + genOffset(); return (cfg.cnNum ? numToCn(v) : v) + genUnit(); }
+/* 字辈派语起始世代：派语首字对应的世数（如 13 世起欣字辈，系统字辈派语 start_generation）。
+   缺省 1；取字辈一律 ziAtGen(世数)，名字字辈反推世数 = 下标 + 起始世代。 */
+function zbStart(){ const v = Math.trunc(Number(treeData && treeData.zibeiStart)); return (Number.isFinite(v) && v >= 1) ? v : 1; }
+function ziAtGen(gen, list){ const zb = Array.isArray(list) ? list : (Array.isArray(treeData.zibei) ? treeData.zibei : []); return zb[gen - zbStart()] || ''; }
 let FAM_SUR = '';   // 本谱姓氏：每轮渲染从成员名字首字自动统计（众数 ≥2 才认定），任意家族通用
 function computeFamSur(){
   const cnt = {};
@@ -1279,6 +1283,7 @@ function migrate(d){
   }
   if (typeof d.expanded !== 'boolean') d.expanded = true;
   if ('zibei' in d && !Array.isArray(d.zibei)) delete d.zibei;   // 字辈表（根节点字段，随文件走）
+  if ('zibeiStart' in d && !(Number.isFinite(Number(d.zibeiStart)) && Number(d.zibeiStart) >= 1)) delete d.zibeiStart;   // 派语起始世代
   if ('clan' in d && (typeof d.clan !== 'object' || d.clan === null || Array.isArray(d.clan))) delete d.clan;   // 谱序（堂号/源流）
   d.children.forEach(migrate);
   return d;
@@ -1310,7 +1315,7 @@ function computeGenerations(){
     else if (!FAM_SUR && g.length >= 3) g = g.slice(1);
     const ch = g[0];
     if (!ch) return null;
-    for (let i = 0; i < zb.length; i++) if (zb[i] && zb[i] === ch) return { gen: i + 1, zi: zb[i] };
+    for (let i = 0; i < zb.length; i++) if (zb[i] && zb[i] === ch) return { gen: i + zbStart(), zi: zb[i] };
     return null;
   };
   /* ① 自顶向下：有父系世代 → 父+1（权威）；没有父系世代时，先看族谱记录世代，最后才用字辈字 */
@@ -1400,7 +1405,7 @@ function computeGenerations(){
 function genTitle(g, n, parent){
   const p = parent !== undefined ? parent : findParent(n.id);
   const zbList = Array.isArray(treeData.zibei) ? treeData.zibei : [];
-  const ziOfGen = zbList[g.gen - 1] || '';
+  const ziOfGen = ziAtGen(g.gen, zbList) || '';
   const base = genOffset() ? '（谱书世数，应用自算第' + g.gen + '代）' : '';
   let s;
   switch (g.src){
@@ -1663,7 +1668,7 @@ function render(){
     const genInfo = GENS.get(n.id);
     if (genInfo && n.id !== 'root'){
       const zbList = Array.isArray(treeData.zibei) ? treeData.zibei : [];
-      const zi = genInfo.zi || zbList[genInfo.gen - 1] || '';   // 推算代也标注本代字辈字
+      const zi = genInfo.zi || ziAtGen(genInfo.gen, zbList) || '';   // 推算代也标注本代字辈字
       const chip = document.createElement('span');
       chip.className = 'gen' + (genInfo.src === 'match' ? ' match' : '') + (genInfo.conflict != null ? ' conflict' : '');
       chip.textContent = genLabel(genInfo.gen) + (zi ? '·' + zi : '') + (genInfo.conflict != null ? '⚠' : '');
@@ -1842,7 +1847,7 @@ function render(){
     for (let d = 1; d < rowTop.length; d++){
       const g = rowGen[d];
       if (!g) continue;
-      const zi = zbRows[g - 1] || '';
+      const zi = ziAtGen(g, zbRows) || '';
       const el = document.createElement('div');
       el.className = 'vrow';
       el.textContent = numToCn(g + genOffset()) + genUnit() + (zi ? '·' + zi : '');
@@ -2040,7 +2045,7 @@ function pasteImport(){
     try {
       var d = JSON.parse(txt);
       if (!validTree(d)) throw new Error('结构不符：需要 {id,name,children[]} 树');
-      if ((!Array.isArray(d.zibei) || !d.zibei.length) && Array.isArray(treeData.zibei)) d.zibei = treeData.zibei;
+      if ((!Array.isArray(d.zibei) || !d.zibei.length) && Array.isArray(treeData.zibei)) { d.zibei = treeData.zibei; d.zibeiStart = treeData.zibeiStart; }
       pushHistory('import');
       treeData = migrate(d);
       selectedId = null;
@@ -2523,7 +2528,7 @@ document.getElementById('btnFile').addEventListener('click', e => {
 function hmIsOpen(){ return document.getElementById('__helpModal').classList.contains('open'); }
 function openHelp(){
   /* 字辈表网格：蓝框 = 族谱中有人用这个字辈 */
-  const lo = 1 + genOffset(), hi2 = lo + 39;
+  const lo = zbStart() + genOffset(), hi2 = lo + Math.max(39, (Array.isArray(treeData.zibei) ? treeData.zibei.length : 0) - 1);
   const range = cfg.cnNum ? numToCn(lo) + '–' + numToCn(hi2) : lo + '–' + hi2;
   document.getElementById('__zbTitle').textContent =
     '字辈表（第' + range + genUnit() + '，蓝框 = 族谱中已出现）';
@@ -2536,8 +2541,8 @@ function openHelp(){
     zb.forEach((z, i) => {
       const d = document.createElement('span');
       d.className = 'zb' + (z && all.includes(z) ? ' on' : '');
-      d.innerHTML = esc(z || '·') + '<small>第' + genLabel(i + 1) + '</small>';
-      d.title = '第' + genLabel(i + 1) + '字辈「' + (z || '?') + '」' + (all.includes(z) ? '（族谱中已出现）' : '');
+      d.innerHTML = esc(z || '·') + '<small>第' + genLabel(i + zbStart()) + '</small>';
+      d.title = '第' + genLabel(i + zbStart()) + '字辈「' + (z || '?') + '」' + (all.includes(z) ? '（族谱中已出现）' : '');
       host.appendChild(d);
     });
   } else {
@@ -3440,7 +3445,7 @@ function renderSbList(){
     item.className = 'sb-item' + (i === _sbSel ? ' sel' : '');
     const gen = LAST_GENS.get(id);
     const zb = Array.isArray(treeData.zibei) ? treeData.zibei : [];
-    const gtxt = gen ? (genLabel(gen.gen) + (gen.zi || zb[gen.gen - 1] ? '·' + (gen.zi || zb[gen.gen - 1]) : '')) : '';
+    const gtxt = gen ? (genLabel(gen.gen) + (gen.zi || ziAtGen(gen.gen, zb) ? '·' + (gen.zi || ziAtGen(gen.gen, zb)) : '')) : '';
     item.innerHTML = (gtxt ? '<span class="g">' + esc(gtxt) + '</span>' : '') +
       '<span class="nm">' + esc(dispName(n.name)) + (n.gender === 'f' ? '<i class="gx">女</i>' : '') + '</span>' +
       '<span class="sub">' + (metaLine(n) ? esc(metaLine(n)).slice(0, 14) : (gen ? genLabel(gen.gen) : '?')) + '</span>';
@@ -3552,7 +3557,7 @@ function exportShixilu(){
       const g = GENSX.get(n.id);
       rows.push({
         gen: g ? g.gen : null,
-        zi: g ? (g.zi || zb[g.gen - 1] || '') : '',
+        zi: g ? (g.zi || ziAtGen(g.gen, zb) || '') : '',
         name: n.name || '', ziname: n.zi || '', hao: n.hao || '',
         rank: ranks.has(n.id) ? rankWord(ranks.get(n.id)) : '',
         birth: (n.birth || '').trim(), death: (n.death || '').trim(),
@@ -3661,7 +3666,7 @@ document.getElementById('__importFile').addEventListener('change', function(){
       const d = JSON.parse(txt);
       if (!validTree(d)) throw new Error('结构不符：需要 {id,name,children[]} 树');
       if ((!Array.isArray(d.zibei) || !d.zibei.length) && Array.isArray(treeData.zibei))
-        d.zibei = treeData.zibei;   // 导入旧数据时保留本族字辈表
+        d.zibei = treeData.zibei; d.zibeiStart = treeData.zibeiStart;   // 导入旧数据时保留本族字辈表与起始世代
       pushHistory('import');
       treeData = migrate(d);
       selectedId = null;
@@ -3846,7 +3851,7 @@ function exportTreeCanvas(){
       const gen = GENS.get(n.id);
       let chipW = 0;
       if (gen){
-        const zi = gen.zi || zbList[gen.gen - 1] || '';
+        const zi = gen.zi || ziAtGen(gen.gen, zbList) || '';
         const conflict = gen.conflict != null;
         const t = genLabel(gen.gen) + (zi ? '·' + zi : '') + (conflict ? '⚠' : '');
         ctx.font = '600 10px ' + FONT;
@@ -4002,7 +4007,7 @@ function exportTreeCanvas(){
         if (n.expanded && n.children) n.children.forEach(c => ny(c, dd + 1));
       })(treeData, 0);
       if (minY !== null){
-        const zi = zbX[g - 1] || '';
+        const zi = ziAtGen(g, zbX) || '';
         const t = numToCn(g + genOffset()) + genUnit() + (zi ? '·' + zi : '');
         for (let i = 0; i < t.length; i++) ctx.fillText(t[i], 8, minY + 14 + i * 16);
       }

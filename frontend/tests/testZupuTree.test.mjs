@@ -155,3 +155,16 @@ test('1800人：建树+同步规划线性量级，人数不丢', () => {
   assert.equal(plan.size, 1800)
   assert.ok(ms < 3000, `建树+规划应为线性量级，实际 ${ms.toFixed(1)}ms`)
 })
+
+test('字辈派语起始世代随树传递：13 世起欣字辈不按第 1 代对齐', () => {
+  const gw = [{ words_array: JSON.stringify(['欣', '润', '洪']), start_generation: 13 }]
+  const tree = buildZupuTree(family(), gw, '张氏族谱', '内纪', 'all', [])
+  assert.deepEqual(tree.zibei, ['欣', '润', '洪'])
+  assert.equal(tree.zibeiStart, 13)
+  const tree1 = buildZupuTree(family(), [{ words_array: '["忠"]' }], '张氏', '内纪', 'all', [])
+  assert.equal(tree1.zibeiStart, 1, '未填起始世代缺省 1')
+  // 传代树页面取字辈必须带起始偏移（防回归到 zb[gen-1]）
+  const html = readFileSync(new URL('../public/zupu-test/index.html', import.meta.url), 'utf8')
+  assert.match(html, /gen: i \+ zbStart\(\)/)
+  assert.doesNotMatch(html, /zb(?:List|Rows|X)?\[(?:g|gen|genInfo)\.gen - 1\]|zb(?:Rows|X)\[g - 1\]/)
+})
