@@ -135,6 +135,17 @@
             <router-link :to="par.kind === 'spouse' ? `/spouse/${par.id}` : `/member/${par.id}`" class="child-link">{{ par.name }}</router-link>
             <span class="child-sub" v-if="par.generation">第{{ par.generation }}世</span>
           </div>
+          <div class="rel-item" v-for="par in (spouse.linked_parents || [])" :key="'lp' + par.kind + par.id">
+            <span class="rel-label">{{ par.label }}</span>
+            <router-link :to="par.kind === 'spouse' ? `/spouse/${par.id}` : `/member/${par.id}`" class="child-link">{{ par.name }}</router-link>
+            <span class="child-sub" v-if="par.generation">第{{ par.generation }}世</span>
+            <el-tag v-if="par.note" size="small" type="info" effect="plain">{{ par.note }}</el-tag>
+          </div>
+          <div class="rel-item" v-for="sib in (spouse.linked_siblings || [])" :key="'ls' + sib.id">
+            <span class="rel-label">{{ sib.label }}</span>
+            <router-link :to="`/member/${sib.id}`" class="child-link">{{ sib.name }}</router-link>
+            <span class="child-sub" v-if="sib.generation">第{{ sib.generation }}世</span>
+          </div>
           <div class="rel-item" v-if="spouse.linked_member_id">
             <span class="rel-label">本人</span>
             <router-link :to="`/member/${spouse.linked_member_id}`" class="child-link">{{ spouse.linked_member_name || '族内成员' }}</router-link>
@@ -147,7 +158,7 @@
           <div class="child-item" v-for="ch in children" :key="ch.id">
             <span class="rel-label">{{ ch.gender === 1 ? '儿子' : ch.gender === 2 ? '女儿' : '子女' }}</span>
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
-            <span class="child-sub">第{{ ch.generation }}世<el-tag v-if="ch.attribution === 'inferred'" size="small" type="info" effect="plain" style="margin-left:6px">唯一配偶推定</el-tag></span>
+            <span class="child-sub">第{{ ch.generation }}世<el-tag v-if="ch.adopt_kind" size="small" type="warning" style="margin-left:6px">{{ ch.adopt_kind === '养父' || ch.adopt_kind === '养母' ? (ch.gender === 2 ? '义女' : '义子') : (ch.gender === 2 ? '嗣女' : '嗣子') }}</el-tag><el-tag v-if="ch.attribution === 'inferred'" size="small" type="info" effect="plain" style="margin-left:6px">唯一配偶推定</el-tag></span>
             <span v-for="sp in (ch.spouses || [])" :key="sp.id" class="inlaw">{{ sp.label }} <router-link :to="`/spouse/${sp.id}`" class="child-link">{{ sp.name }}</router-link></span>
           </div>
           <el-empty v-if="!children.length" description="暂无子女" :image-size="40" />
@@ -542,6 +553,12 @@ async function load() {
       data = resp.data.find(x => x.id === spouseId)
     }
     if (!data) return
+    // 一人一页：配偶记录已关联族内成员时直达成员页，不再看两个页面；
+    // 配偶名分/婚次在成员页配偶栏编辑，记录本身保留不删。
+    if (data.linked_member_id) {
+      router.replace(`/member/${data.linked_member_id}`)
+      return
+    }
     Object.assign(spouse, data)
     memberId.value = data.member_id
     // 加载所属成员

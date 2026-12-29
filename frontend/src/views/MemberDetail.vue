@@ -44,7 +44,7 @@
             <div class="info-item" v-if="member.zodiac"><span class="label">生肖</span><span>{{ member.zodiac }}</span></div>
             <div class="info-item"><span class="label">宗法类型</span><span>{{ member.clan_type }}</span></div>
             <div class="info-item" v-if="isRuzhui(member)"><span class="label">入赘</span><span>赘婿（不列始祖）</span></div>
-            <div class="info-item" v-if="isRuzhui(member) && ruzhuiWifeLabel"><span class="label">妻（据子女推断）</span><span>{{ ruzhuiWifeLabel }}</span></div>
+            <div class="info-item" v-for="sp in partnerItems" :key="'partner'+sp.key"><span class="label">{{ spouseCardTitle }}</span><span class="clickable" @click="sp.memberId ? goMember(sp.memberId) : goSpouse(sp.spouseId)">{{ sp.name }}<em v-if="sp.generation" class="derived-tag">第{{ sp.generation }}世</em></span></div>
             <div class="info-item" v-if="!isRuzhui(member) && ruzhuiSuspectWifeMember"><span class="label">疑似入赘</span><span>无生父，子女母亲为「{{ ruzhuiSuspectWifeName }}」（本谱女性）；未标入赘时谱书可能视为该支始祖</span></div>
             <div class="info-item"><span class="label">族谱分类</span><span>{{ member.record_type || '内纪' }}</span></div>
             <div class="info-item" v-for="a in (member.adoptions || [])" :key="'ad'+a.id">
@@ -132,8 +132,7 @@
             <div class="spouse-item" v-for="(s, si) in sortedSpouses" :key="s.id">
               <div class="spouse-main">
                 <span class="spouse-role">{{ spouseCardTitle }}</span>
-                <span class="spouse-name clickable" @click="router.push(`/spouse/${s.id}`)">{{ s.name || (s.surname || '') + (s.given_name || '') }}</span>
-                <span v-if="s.linked_member_id" class="clickable spouse-member-link" @click="goMember(s.linked_member_id)">亦为族内成员 →</span>
+                <span class="spouse-name clickable" @click="s.partner_member_id ? goMember(s.partner_member_id) : router.push(`/spouse/${s.id}`)">{{ s.partner_name || s.name || (s.surname || '') + (s.given_name || '') }}</span>
                 <el-tag size="small" type="info" effect="plain" class="spouse-order-tag">第{{ spouseOrderNo(s, si) }}任</el-tag>
                 <el-tag size="small" class="spouse-type-tag" :type="spouseTypeTone(s)">{{ spouseDisplayType(s, member.gender, '配') }}</el-tag>
                 <el-tag v-if="spouseStatusAuto(s)" size="small" type="info" effect="plain">丧偶（自动）</el-tag>
@@ -238,8 +237,8 @@
           <div class="child-item" v-for="ch in children" :key="ch.id">
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
             <span class="child-sub">{{ ch.generation_word ? `字辈${ch.generation_word}` : '' }} {{ ch.gender === 1 ? '儿子' : ch.gender === 2 ? '女儿' : genderText(ch.gender) }}</span>
-            <span class="child-sub" v-if="childMother(ch)">生母 <span class="clickable" @click="childMother(ch).spouseId ? goSpouse(childMother(ch).spouseId) : goMember(childMother(ch).memberId)">{{ childMother(ch).name }}</span></span>
-            <el-tag v-if="ch.child_adopt_kind" size="small" :type="ch.child_adopt_kind === '出继' ? 'info' : 'warning'" style="margin-left:6px">{{ ch.child_adopt_kind === '出继' ? '出继' : (ch.child_adopt_kind === '养父' || ch.child_adopt_kind === '养母' ? '义子' : '嗣子') }}</el-tag>
+            <span class="child-sub" v-if="childMother(ch)">{{ childMother(ch).label }} <span class="clickable" @click="childMother(ch).memberId ? goMember(childMother(ch).memberId) : goSpouse(childMother(ch).spouseId)">{{ childMother(ch).name }}</span></span>
+            <el-tag v-if="ch.child_adopt_kind" size="small" :type="ch.child_adopt_kind === '出继' ? 'info' : 'warning'" style="margin-left:6px">{{ ch.child_adopt_kind === '出继' ? '出继' : (ch.child_adopt_kind === '养父' || ch.child_adopt_kind === '养母' ? (ch.gender === 2 ? '义女' : '义子') : (ch.gender === 2 ? '嗣女' : '嗣子')) }}</el-tag>
             <el-tag v-if="childSideLabel(ch)" size="small" :type="ch.lineage_side === '嗣父' ? 'warning' : 'info'" style="margin-left:6px">{{ childSideLabel(ch) }}</el-tag>
           </div>
           <!-- 承嗣祖辈名下：嗣孙Y（多位用「、」） -->
@@ -583,12 +582,21 @@ const allMembers = ref([])
 const branches = ref([])
 // 入赘者的妻：members 没有 wife_id 字段，用「他的子女的 mother_id」推断（见 utils/ruzhui.js）；
 // 推断不出时退回他本人配偶记录的第一任。
-const ruzhuiWifeLabel = computed(() => {
-  if (!isRuzhui(member)) return ''
-  const w = ruzhuiWife(member, allMembers.value) || (spouses.value || [])[0]
-  if (!w) return ''
-  const nm = w.name || ((w.surname || '') + (w.given_name || ''))
-  return nm || ''
+// 配偶栏双向拉取：后端 spouses 已含双向记录并去重（partner_* 为对方）；
+// 无配偶记录时入赘者按子女之母推断妻子，名字与链接照常显示，不空着。
+const partnerItems = computed(() => {
+  const items = (spouses.value || []).map(sp => ({
+    key: sp.id,
+    name: sp.partner_name || sp.name || ((sp.surname || '') + (sp.given_name || '')),
+    memberId: sp.partner_member_id || 0,
+    spouseId: sp.id,
+    generation: sp.partner_generation || 0
+  })).filter(x => x.name)
+  if (!items.length && isRuzhui(member)) {
+    const w = ruzhuiWife(member, allMembers.value)
+    if (w) items.push({ key: 'inferred', name: w.name || ((w.surname || '') + (w.given_name || '')), memberId: w.id, spouseId: 0, generation: w.generation || 0 })
+  }
+  return items
 })
 // 疑似入赘（赘婿）未标入赘：男 + 无生父 + 子女母亲为本谱女性 + clan_type 未标入赘
 const ruzhuiSuspectWifeMember = computed(() => ruzhuiSuspectWife(member, allMembers.value))
@@ -980,16 +988,17 @@ function getMotherName() {
 const spouseCardTitle = computed(() => member.gender === 1 ? '妻子' : member.gender === 2 ? '丈夫' : '配偶')
 // 子女母亲互链：母亲为配偶记录跳配偶页、为成员跳成员页；本人即母亲时不重复显示
 function childMother(ch) {
+  // 后端查询时推导：称呼分清生母/嗣母/养母，母亲为成员直达成员页
+  if (ch.child_mother_name) {
+    if (ch.child_mother_member_id && ch.child_mother_member_id === Number(memberId)) return null
+    return { label: ch.child_mother_label || '生母', memberId: ch.child_mother_member_id || 0, spouseId: ch.child_mother_spouse_id || 0, name: ch.child_mother_name }
+  }
   if (ch.mother_spouse_id) {
     const sp = spouses.value.find(x => x.id === ch.mother_spouse_id)
-    return { spouseId: ch.mother_spouse_id, name: sp ? (sp.name || (sp.surname || '') + (sp.given_name || '')) : '生母' }
+    return { label: '生母', spouseId: ch.mother_spouse_id, name: sp ? (sp.partner_name || sp.name || (sp.surname || '') + (sp.given_name || '')) : '生母' }
   }
   if (ch.mother_id && ch.mother_id !== Number(memberId)) {
-    return { memberId: ch.mother_id, name: getMemberName(ch.mother_id) }
-  }
-  if (!ch.mother_id && member.gender === 1 && spouses.value.length === 1) {
-    const sp = spouses.value[0]
-    return { spouseId: sp.id, name: sp.name || (sp.surname || '') + (sp.given_name || '') }
+    return { label: '生母', memberId: ch.mother_id, name: getMemberName(ch.mother_id) }
   }
   return null
 }
@@ -997,7 +1006,8 @@ function childMother(ch) {
 function spouseChildCount(sp) {
   return children.value.filter(ch =>
     ch.mother_spouse_id === sp.id ||
-    (sp.linked_member_id && ch.mother_id === sp.linked_member_id) ||
+    (sp.partner_member_id && ch.mother_id === sp.partner_member_id) ||
+    (sp.partner_member_id && ch.child_mother_member_id === sp.partner_member_id) ||
     (!ch.mother_id && !ch.mother_spouse_id && member.gender === 1 && spouses.value.length === 1)).length
 }
 function goMember(id) { if (id) router.push(`/member/${id}`) }

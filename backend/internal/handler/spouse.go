@@ -63,6 +63,13 @@ type Spouse struct {
 	DNAMito        string `json:"dna_mito"`
 	HasBio         bool   `json:"has_bio"`                  // 是否有名人传记
 	ChildrenCount  int    `json:"children_count,omitempty"` // 子女数（配偶列表页显示，GetAll 填充）
+	// 成员详情配偶栏双向拉取（只读）：对方成员 id/姓名。member_id=本人时对方是
+	// 关联成员；关联成员=本人时（本人被记在对方配偶列）对方是 member_id，
+	// IsSelfRecord=true。前端据此一人一页直达对方成员页。
+	PartnerMemberID   int64  `json:"partner_member_id,omitempty"`
+	PartnerName       string `json:"partner_name,omitempty"`
+	PartnerGeneration int    `json:"partner_generation,omitempty"`
+	IsSelfRecord      bool   `json:"is_self_record,omitempty"`
 }
 
 // SpouseHandler 配偶处理器
@@ -227,6 +234,7 @@ func (h *SpouseHandler) Get(c *gin.Context) {
 	}
 	resp.Children, resp.ChildrenMotherUnrecorded = spouseChildrenOf(h.DB, &resp.Spouse, ownerName, resp.LinkedMemberID)
 	resp.OwnerMember, resp.OwnerParents = spouseOwnerRelations(h.DB, &resp.Spouse)
+	resp.LinkedParents, resp.LinkedSiblings = linkedMemberRelations(h.DB, resp.LinkedMemberID)
 	// 补齐后再算生肖/婚姻状态（成员记录的卒年补进来后应能推断丧偶）
 	resp.Zodiac = zodiacOf(resp.BirthGregorian, resp.BirthLunar)
 	resp.fillMaritalDerived()

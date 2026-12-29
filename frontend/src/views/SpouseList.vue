@@ -12,7 +12,7 @@
       <el-table-column prop="id" label="ID" width="60" />
       <el-table-column label="姓名" width="120">
         <template #default="s">
-          <router-link :to="`/spouse/${s.row.id}`" class="member-link">{{ s.row.name || (s.row.surname || '') + (s.row.given_name || '') }}</router-link>
+          <router-link :to="s.row.linked_member_id ? `/member/${s.row.linked_member_id}` : `/spouse/${s.row.id}`" class="member-link">{{ s.row.name || (s.row.surname || '') + (s.row.given_name || '') }}</router-link>
         </template>
       </el-table-column>
       <el-table-column label="类型" width="120">

@@ -51,17 +51,48 @@ func (h *MemberHandler) Search(c *gin.Context) {
 	c.JSON(http.StatusOK, members)
 }
 
+type childAdoptRow struct {
+	kind           string
+	fatherID       int64
+	motherID       int64
+	motherSpouseID int64
+	motherLinkedID int64 // mother_spouse_id 记录关联的成员（嗣母本人）
+	motherSpouseNm string
+}
+
 // Children 获取某成员的子女列表（按长幼排序，含嫡庶标记）
 // GET /api/members/:id/children
+//
+// 拉取口径（查询时推导，不改个人数据）：
+//   - 亲生子女：father_id/mother_id = 本人；
+//   - 嗣子/义子：过继记录挂本人（嗣父/嗣母，嗣母可为配偶记录
+//     mother_spouse_id 且该记录关联本人）或挂本人的配偶（另一侧自动
+//     带出：嗣父的唯一配偶即嗣母、嗣母的唯一配偶即嗣父，多配偶且
+//     母亲未记不硬分）；
+//   - 子女母亲称呼分清生母/嗣母/养母（child_mother_*），母亲为族内
+//     成员时带成员 id 直达成员页（一人一页）。
 func (h *MemberHandler) Children(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	partners := partnerMemberIDs(h.DB, id)
+	ids := []int64{id}
+	for pid := range partners {
+		ids = append(ids, pid)
+	}
+	idList := make([]string, len(ids))
+	for i, v := range ids {
+		idList[i] = strconv.FormatInt(v, 10)
+	}
+	inIDs := strings.Join(idList, ",")
 	rows, err := h.DB.Query(`SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
 		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, lineage_side, COALESCE(lineage_adoption_id,0)
 		FROM members WHERE father_id = ? OR mother_id = ?
-		OR id IN (SELECT member_id FROM member_adoptions WHERE (father_id = ? OR mother_id = ?) AND COALESCE(kind,'嗣父') IN ('嗣父','养父'))
-		ORDER BY gender DESC, id`, id, id, id, id)
+		OR id IN (SELECT member_id FROM member_adoptions
+			WHERE (father_id IN (`+inIDs+`) OR mother_id IN (`+inIDs+`)
+				OR mother_spouse_id IN (SELECT id FROM spouses WHERE linked_member_id = ?))
+			AND COALESCE(kind,'嗣父') IN ('嗣父','养父'))
+		ORDER BY gender DESC, id`, id, id, id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -82,60 +113,74 @@ func (h *MemberHandler) Children(c *gin.Context) {
 		children = append(children, m)
 	}
 	// 过继双向显示（与树图开关语义一致）：
-	// 开：继父/嗣父/养父页、嗣母/养母（成员）页子女栏含继子/嗣子/义子并标关系；
+	// 开：继父/嗣父/养父页、嗣母/养母页子女栏含继子/嗣子/义子并标关系；
 	//     生父/生母页仍显示出继子并标「出继」。
 	// 关：只显示在生父/生母下——嗣父/嗣母页不列（生父/生母未记的除外，避免人丢，与树图一致）。
 	dualHang := AdoptionDualHang(h.DB)
-	// 本人作为嗣父/养父/嗣母/养母的承嗣关系：child -> 关系（嗣父/养父/嗣母/养母）
-	relByChild := map[int64]string{}
-	if ars, aerr := h.DB.Query(`SELECT member_id, COALESCE(kind,'嗣父'), father_id, mother_id FROM member_adoptions
-		WHERE (father_id = ? OR mother_id = ?) AND COALESCE(kind,'嗣父') IN ('嗣父','养父') ORDER BY sort_order, id`, id, id); aerr == nil {
+	adoptsByChild := map[int64][]childAdoptRow{}
+	if ars, aerr := h.DB.Query(`SELECT a.member_id, COALESCE(a.kind,'嗣父'), COALESCE(a.father_id,0),
+		COALESCE(a.mother_id,0), COALESCE(a.mother_spouse_id,0),
+		COALESCE(ms.linked_member_id,0), COALESCE(ms.name,'')
+		FROM member_adoptions a LEFT JOIN spouses ms ON ms.id = a.mother_spouse_id
+		WHERE COALESCE(a.kind,'嗣父') IN ('嗣父','养父') ORDER BY a.sort_order, a.id`); aerr == nil {
 		for ars.Next() {
-			var mid, fid, moid int64
-			var kind string
-			if ars.Scan(&mid, &kind, &fid, &moid) == nil {
-				if _, ok := relByChild[mid]; ok {
-					continue
-				}
-				if fid == id {
-					relByChild[mid] = kind // 嗣父/养父
-				} else if kind == "养父" {
-					relByChild[mid] = "养母"
-				} else {
-					relByChild[mid] = "嗣母"
-				}
+			var mid int64
+			var ar childAdoptRow
+			if ars.Scan(&mid, &ar.kind, &ar.fatherID, &ar.motherID, &ar.motherSpouseID, &ar.motherLinkedID, &ar.motherSpouseNm) == nil {
+				adoptsByChild[mid] = append(adoptsByChild[mid], ar)
 			}
 		}
 		ars.Close()
 	}
-	// 已出继的亲生子女（有任一嗣父/养父关系）：生父/生母页标「出继」
-	adoptedOut := map[int64]bool{}
-	if len(children) > 0 {
-		if ars, aerr := h.DB.Query(`SELECT DISTINCT member_id FROM member_adoptions WHERE COALESCE(kind,'嗣父') IN ('嗣父','养父')`); aerr == nil {
-			for ars.Next() {
-				var mid int64
-				if ars.Scan(&mid) == nil {
-					adoptedOut[mid] = true
-				}
-			}
-			ars.Close()
+	motherLabelOf := func(kind string) string {
+		if kind == "养父" {
+			return "养母"
 		}
+		return "嗣母"
 	}
 	kept := children[:0]
 	for _, ch := range children {
 		isBio := ch.FatherID == id || ch.MotherID == id
-		rel, isAdopt := relByChild[ch.ID]
-		if isAdopt && !isBio {
-			// 开关关：只挂生父/生母一边；同侧生亲未记时保留（与树图一致）
+		rel := ""
+		var relAdopt *childAdoptRow
+		for i := range adoptsByChild[ch.ID] {
+			ar := &adoptsByChild[ch.ID][i]
+			switch {
+			case ar.fatherID == id:
+				rel = ar.kind // 嗣父/养父
+			case ar.motherID == id || ar.motherLinkedID == id:
+				rel = motherLabelOf(ar.kind)
+			case partners[ar.fatherID] && ar.motherID == 0 && ar.motherSpouseID == 0 &&
+				isSoleSpousePerson(h.DB, id, ar.fatherID):
+				// 过继只挂嗣父一侧：其唯一配偶自动带出为嗣母/养母
+				rel = motherLabelOf(ar.kind)
+			case (partners[ar.motherID] || partners[ar.motherLinkedID]) && ar.fatherID == 0 &&
+				isSoleSpousePerson(h.DB, id, ar.motherID):
+				rel = ar.kind
+			}
+			if rel != "" {
+				relAdopt = ar
+				break
+			}
+		}
+		if rel == "" && !isBio {
+			continue // 只是配偶的过继子女且母亲未记/多配偶：不硬分到本人名下
+		}
+		if rel != "" && !isBio {
 			bioKnown := (rel == "嗣父" || rel == "养父") && ch.FatherID != 0 ||
 				(rel == "嗣母" || rel == "养母") && (ch.MotherID != 0 || ch.MotherSpouseID != 0)
 			if !dualHang && bioKnown {
 				continue
 			}
+		}
+		switch {
+		case rel != "":
 			ch.ChildAdoptKind = rel
-		} else if isBio && adoptedOut[ch.ID] && !isAdopt {
+		case isBio && len(adoptsByChild[ch.ID]) > 0:
 			ch.ChildAdoptKind = "出继"
 		}
+		// 子女母亲显示（称呼分清生母/嗣母/养母，查询时推导不写库）
+		fillChildMother(h.DB, id, &ch, relAdopt, motherLabelOf)
 		kept = append(kept, ch)
 	}
 	children = kept
@@ -144,6 +189,63 @@ func (h *MemberHandler) Children(c *gin.Context) {
 	viewerID := FindMemberByName(h.DB, c.GetString("username"))
 	SanitizeMembers(children, c.GetString("role"), viewerID, c.GetString("branch"), h.DB)
 	c.JSON(http.StatusOK, children)
+}
+
+// fillChildMother 子女列表母亲栏：过继子女标嗣母/养母（母亲未记时按
+// 嗣父唯一配偶推导，如嗣女遗继某甲妻、过继只挂嗣父李乙夫一侧）；
+// 亲生子女标生母（未记时按生父唯一配偶推定）。母亲为族内成员带
+// 成员 id 直达成员页，只有配偶记录才带配偶记录 id。
+func fillChildMother(db *sql.DB, selfID int64, ch *Member, ar *childAdoptRow, motherLabelOf func(string) string) {
+	set := func(label string, memberID, spouseID int64, name string) {
+		if name == "" && memberID > 0 {
+			name = memberDisplayName(db, memberID)
+		}
+		ch.ChildMotherLabel, ch.ChildMotherID, ch.ChildMotherSpouse, ch.ChildMotherName = label, memberID, spouseID, name
+	}
+	if ar != nil {
+		label := motherLabelOf(ar.kind)
+		switch {
+		case ar.motherID > 0:
+			set(label, ar.motherID, 0, "")
+			return
+		case ar.motherSpouseID > 0:
+			if ar.motherLinkedID > 0 {
+				set(label, ar.motherLinkedID, 0, "")
+			} else {
+				set(label, 0, ar.motherSpouseID, ar.motherSpouseNm)
+			}
+			return
+		case ar.fatherID > 0:
+			if mid, sid, name := soleSpouseOf(db, ar.fatherID); mid > 0 || sid > 0 {
+				// 推导出的嗣母恰是生母本人（生母改嫁嗣父等）：称生母不冒充嗣母
+				if mid > 0 && mid == ch.MotherID {
+					set("生母", mid, 0, name)
+				} else {
+					set(label, mid, sid, name)
+				}
+				return
+			}
+		}
+	}
+	// 亲生口径
+	switch {
+	case ch.MotherID > 0:
+		set("生母", ch.MotherID, 0, "")
+	case ch.MotherSpouseID > 0:
+		var linked int64
+		var name string
+		_ = db.QueryRow(`SELECT COALESCE(linked_member_id,0), COALESCE(name,'') FROM spouses WHERE id = ?`,
+			ch.MotherSpouseID).Scan(&linked, &name)
+		if linked > 0 {
+			set("生母", linked, 0, "")
+		} else {
+			set("生母", 0, ch.MotherSpouseID, name)
+		}
+	case ch.FatherID > 0:
+		if mid, sid, name := soleSpouseOf(db, ch.FatherID); mid > 0 || sid > 0 {
+			set("生母", mid, sid, name)
+		}
+	}
 }
 
 // MemberWithSpouses 成员详情（含配偶列表）
@@ -178,6 +280,11 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 	}
 	// 父母字段规范化（只改响应，不改库）
 	applyParentRefFixOne(h.DB, &m)
+	// 曾用名重复 artifact：导入姓名把姓重复了一遍（如姓张、名某甲妻→某某甲妻），
+	// 用户改名后曾用名自动记成「姓+现名」，不是真曾用名，详情不显示（只改响应）
+	if m.FormerName != "" && m.Surname != "" && m.FormerName == m.Surname+m.Name {
+		m.FormerName = ""
+	}
 
 	// 生平统一：有 member_bio_entries 用聚合文本，没有则保留 members.biography 原值
 	m.BiographyRaw = m.Biography
@@ -210,11 +317,12 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 		LogPrivacyAccess(h.DB, c.GetString("username"), viewerID, id, distance)
 	}
 
-	// 查询配偶
+	// 查询配偶（双向：本人名下 + 本人被记在对方配偶列，读时认定含）
+	spWhere, spArgs := spouseBidirectionalWhere(h.DB, id)
 	spouseRows, _ := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, birth_hour,
 		death_gregorian, death_lunar, death_ganzhi, death_era, death_hour, death_calendar, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,''), COALESCE(linked_member_id,0)
-		FROM spouses WHERE member_id = ?`+spouseOrderClause, id)
+		FROM spouses WHERE `+spWhere+spouseOrderClause, spArgs...)
 	defer spouseRows.Close()
 
 	spouses := []Spouse{}
@@ -229,6 +337,43 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 		spouses = append(spouses, s)
 	}
 
+	normalizeSpouseLinks(h.DB, spouses) // 先读时归一再去重
+
+	// 配偶栏双向拉取去重：一对夫妻可能有两条配偶记录（双方配偶列各一条），
+	// 也可能只有一条（只记在对方配偶列，linked_member_id=本人）。同一对方
+	// 只显示一条（优先 member_id=本人的记录，名分/婚次以它为准），并带
+	// 对方成员 id/姓名供前端一人一页直达成员页。
+	{
+		seen := map[int64]int{} // 对方键（成员 id 或负的记录 id）-> spouses 下标
+		deduped := spouses[:0]
+		for _, sp := range spouses {
+			sp.IsSelfRecord = sp.LinkedMemberID == id && sp.MemberID != id
+			if sp.IsSelfRecord {
+				sp.PartnerMemberID = sp.MemberID
+			} else if sp.LinkedMemberID > 0 {
+				sp.PartnerMemberID = sp.LinkedMemberID
+			}
+			if sp.PartnerMemberID > 0 {
+				sp.PartnerName = memberDisplayName(h.DB, sp.PartnerMemberID)
+				_ = h.DB.QueryRow(`SELECT COALESCE(generation,0) FROM members WHERE id = ?`,
+					sp.PartnerMemberID).Scan(&sp.PartnerGeneration)
+			}
+			key := sp.PartnerMemberID
+			if key == 0 {
+				key = -sp.ID
+			}
+			if idx, dup := seen[key]; dup {
+				if deduped[idx].IsSelfRecord && !sp.IsSelfRecord {
+					deduped[idx] = sp // 优先本人名下记录
+				}
+				continue
+			}
+			seen[key] = len(deduped)
+			deduped = append(deduped, sp)
+		}
+		spouses = deduped
+	}
+
 	// 传记正文以「生平条目」为准（spouses.biography 为遗留列）
 	overlaySpouseBio(h.DB, spouses)
 
@@ -238,7 +383,6 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 		sanitizeSpouseByRole(&spouses[i], role)
 	}
 
-	normalizeSpouseLinks(h.DB, spouses)
 	c.JSON(http.StatusOK, MemberWithSpouses{Member: m, Spouses: spouses})
 }
 
@@ -491,10 +635,11 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 // GET /api/members/:id/spouses-for-mother
 func (h *MemberHandler) GetSpousesAsMothers(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	spWhere, spArgs := spouseBidirectionalWhere(h.DB, id)
 	rows, err := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
 		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,''), COALESCE(linked_member_id,0)
-		FROM spouses WHERE member_id = ?`+spouseOrderClause, id)
+		FROM spouses WHERE `+spWhere+spouseOrderClause, spArgs...)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
