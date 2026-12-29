@@ -328,3 +328,114 @@ func (h *SpouseHandler) MarkSpouseDeceased(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, res)
 }
+
+// applyUnmarkDeceased 撤销已故：只清标记型（death_era='已故' 且公历/农历/干支皆空），
+// 恢复在世；有具体去世日期或失考等其他标记的不动（计 skipped，前端提示去编辑里改）。
+// 一人两记录同步，事务，逐条留修改前版本快照。
+func applyUnmarkDeceased(db *sql.DB, targets []deceasedTarget, uid int, uname string) (markResult, error) {
+	res := markResult{}
+	targets = expandLinkedCounterparts(db, targets)
+	tx, err := db.Begin()
+	if err != nil {
+		return res, err
+	}
+	defer tx.Rollback()
+	for _, t := range targets {
+		table := "members"
+		if t.kind == "spouse" {
+			table = "spouses"
+		}
+		var greg, lunar, ganzhi, era string
+		q := `SELECT COALESCE(death_gregorian,''), COALESCE(death_lunar,''), COALESCE(death_ganzhi,''), COALESCE(death_era,'') FROM ` + table + ` WHERE id = ?`
+		if err := tx.QueryRow(q, t.id).Scan(&greg, &lunar, &ganzhi, &era); err != nil {
+			continue
+		}
+		markerOnly := strings.TrimSpace(era) == "已故" &&
+			strings.TrimSpace(greg) == "" && strings.TrimSpace(lunar) == "" && strings.TrimSpace(ganzhi) == ""
+		if !markerOnly {
+			res.Skipped++
+			if t.kind == "member" {
+				res.MembersSkipped++
+			} else {
+				res.SpousesSkipped++
+			}
+			continue
+		}
+		if t.kind == "member" {
+			if old, e := fetchMemberRow(db, t.id); e == nil {
+				if err := recordVersionTx(tx, "member", t.id, old, uid, uname, "撤销已故"); err != nil {
+					return res, err
+				}
+			}
+		} else {
+			if old, e := fetchSpouseRow(db, t.id); e == nil && old != nil {
+				if err := recordVersionTx(tx, "spouse", t.id, old, uid, uname, "撤销已故"); err != nil {
+					return res, err
+				}
+			}
+		}
+		if _, err := tx.Exec(`UPDATE `+table+` SET death_era = '' WHERE id = ?`, t.id); err != nil {
+			return res, err
+		}
+		res.Updated++
+		if t.kind == "member" {
+			res.MembersUpdated++
+		} else {
+			res.SpousesUpdated++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+// UnmarkMemberDeceased POST /api/members/:id/unmark-deceased 撤销已故（点错恢复在世）
+func (h *MemberHandler) UnmarkMemberDeceased(c *gin.Context) {
+	id, ok := parseIDParam(c)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "id 无效"})
+		return
+	}
+	if !checkMemberBranchAccess(c, h.DB, id) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "无权修改其他房支成员"})
+		return
+	}
+	var exists int
+	if h.DB.QueryRow(`SELECT COUNT(*) FROM members WHERE id = ?`, id).Scan(&exists) != nil || exists == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "成员不存在"})
+		return
+	}
+	uid, uname := currentUser(c)
+	res, err := applyUnmarkDeceased(h.DB, []deceasedTarget{{"member", id}}, uid, uname)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+// UnmarkSpouseDeceased POST /api/spouses/:id/unmark-deceased
+func (h *SpouseHandler) UnmarkSpouseDeceased(c *gin.Context) {
+	id, ok := parseIDParam(c)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "id 无效"})
+		return
+	}
+	mid := spouseMemberID(h.DB, id)
+	if mid == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "配偶不存在"})
+		return
+	}
+	if !checkMemberBranchAccess(c, h.DB, mid) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "无权修改其他房支成员的配偶"})
+		return
+	}
+	uid, uname := currentUser(c)
+	res, err := applyUnmarkDeceased(h.DB, []deceasedTarget{{"spouse", id}}, uid, uname)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}

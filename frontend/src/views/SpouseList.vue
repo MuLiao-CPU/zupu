@@ -47,7 +47,7 @@
       <el-table-column prop="remark" label="备注" width="150" show-overflow-tooltip />
       <el-table-column v-if="canEdit()" label="操作" width="100" fixed="right">
         <template #default="s">
-          <el-button size="small" type="warning" plain :disabled="isDeceased(s.row)" @click="markDeceased(s.row)">{{ isDeceased(s.row) ? '已故' : '设已故' }}</el-button>
+          <el-button size="small" type="warning" plain @click="toggleDeceased(s.row)">{{ isDeceased(s.row) ? '撤销已故' : '设已故' }}</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -61,22 +61,14 @@ import api from '../api'
 import { formatLifeDates } from '../utils/dateFormat'
 import { spouseStatusLabel } from '../utils/spouseStatus'
 import { spouseDisplayType } from '../utils/sonInLaw'
-<<<<<<< HEAD
-
-const loading = ref(false)
-const spouses = ref([])
-=======
-import { isDeceased } from '../utils/deceased'
+import { isDeceased, isMarkerOnlyDeceased } from '../utils/deceased'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { canEdit } from '../utils/auth'
 
 const loading = ref(false)
 const spouses = ref([])
-// 「只看已故」快捷筛选：一键只看已故，再按取消
 const onlyDeceased = ref(false)
-const shownSpouses = computed(() =>
-  onlyDeceased.value ? spouses.value.filter(s => isDeceased(s)) : spouses.value)
->>>>>>> aae6660 (看板在世最高辈分 + 已故直接设置（详情/列表/先辈/世代批量，纠正筛选误解）)
+const shownSpouses = computed(() => onlyDeceased.value ? spouses.value.filter(s => isDeceased(s)) : spouses.value)
 const allMembers = ref([])
 
 async function load() {
@@ -114,7 +106,19 @@ function spouseTypeTone(row) {
   return row.type === '正配' ? 'danger' : row.type === '继配' ? 'warning' : 'info'
 }
 
-async function markDeceased(row) {
+async function toggleDeceased(row) {
+  if (isDeceased(row)) {
+    if (!isMarkerOnlyDeceased(row)) { ElMessage.warning('有具体去世日期/标记，不能直接撤销，请在编辑里修改'); return }
+    try {
+      await ElMessageBox.confirm(`确定撤销「${row.name || ''}」的已故标记，恢复在世？`, '撤销已故', { type: 'warning' })
+    } catch { return }
+    try {
+      const { data } = await api.post(`/spouses/${row.id}/unmark-deceased`)
+      ElMessage.success(data.updated ? '已撤销已故，恢复在世' : '未改动')
+      load()
+    } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+    return
+  }
   try {
     await ElMessageBox.confirm(`确定把「${row.name || ''}」设为已故（卒年不详）？已有具体卒年的不会被覆盖。`, '设为已故', { type: 'warning' })
   } catch { return }

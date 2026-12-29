@@ -182,6 +182,7 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			authGroup.PUT("/members/:id/rename", handler.RequirePriv("member_edit"), member.Rename)
 			authGroup.PUT("/members/:id/flags", handler.RequirePriv("member_edit"), member.UpdateFlags)
 			authGroup.POST("/members/:id/mark-deceased", handler.RequirePriv("member_edit"), member.MarkMemberDeceased)
+			authGroup.POST("/members/:id/unmark-deceased", handler.RequirePriv("member_edit"), member.UnmarkMemberDeceased)
 			authGroup.POST("/members/:id/mark-ancestors-deceased", handler.RequirePriv("member_edit"), member.MarkAncestorsDeceased)
 			authGroup.POST("/members/mark-deceased-before-generation", handler.RequirePriv("member_edit"), member.MarkDeceasedBeforeGeneration)
 			authGroup.DELETE("/members/:id", handler.RequirePriv("member_edit"), member.Delete)
@@ -251,6 +252,7 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			authGroup.POST("/spouses", handler.RequirePriv("member_edit"), spouse.Create)
 			authGroup.PUT("/spouses/:id", handler.RequirePriv("member_edit"), spouse.Update)
 			authGroup.POST("/spouses/:id/mark-deceased", handler.RequirePriv("member_edit"), spouse.MarkSpouseDeceased)
+			authGroup.POST("/spouses/:id/unmark-deceased", handler.RequirePriv("member_edit"), spouse.UnmarkSpouseDeceased)
 			authGroup.DELETE("/spouses/:id", handler.RequirePriv("member_edit"), spouse.Delete)
 
 			// 版本历史 / 回滚（查看：族员；回滚：仅理事长与超级管理员）

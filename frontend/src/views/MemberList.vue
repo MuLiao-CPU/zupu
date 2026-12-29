@@ -162,6 +162,7 @@ import { createMemberLabeler } from '../utils/memberLabel'
 import { branchCtx, branchParams, setCurrent, loadBranches, buildFlatOptions } from '../utils/branchContext'
 import { normalizeMemberGeneration } from '../utils/memberGeneration'
 import { isRuzhui, ruzhuiSuspectIds } from '../utils/ruzhui'
+import { isDeceased, isMarkerOnlyDeceased } from '../utils/deceased'
 
 const router = useRouter()
 const members = ref([])
@@ -282,7 +283,7 @@ const memberColumns = computed(() => {
   if (canEdit()) {
     cols.push({ key: 'ops', title: '操作', width: 232, fixed: 'right', align: 'center', cellRenderer: ({ rowData }) => h('div', { class: 'c-ops' }, [
       h(resolveComponent('el-button'), { size: 'small', onClick: () => goMember(rowData.id) }, () => '详情'),
-      h(resolveComponent('el-button'), { size: 'small', type: 'warning', plain: true, disabled: isDeceased(rowData), onClick: () => markDeceased(rowData) }, () => isDeceased(rowData) ? '已故' : '设已故'),
+      h(resolveComponent('el-button'), { size: 'small', type: 'warning', plain: true, onClick: () => toggleDeceased(rowData) }, () => isDeceased(rowData) ? '撤销已故' : '设已故'),
       h(resolveComponent('el-button'), { size: 'small', type: 'primary', onClick: () => openEdit(rowData) }, () => '编辑'),
       h(resolveComponent('el-button'), { size: 'small', type: 'danger', onClick: () => del(rowData) }, () => '删除'),
     ]) })
@@ -710,8 +711,20 @@ async function del(row) {
   load()
 }
 
-// 直接设为已故（卒年不详）：已有卒年/标记的不动
-async function markDeceased(row) {
+// 设已故 / 撤销已故（点错恢复在世）：只撤销标记型，有具体去世日期的去编辑里改
+async function toggleDeceased(row) {
+  if (isDeceased(row)) {
+    if (!isMarkerOnlyDeceased(row)) { ElMessage.warning('有具体去世日期/标记，不能直接撤销，请在编辑里修改'); return }
+    try {
+      await ElMessageBox.confirm(`确定撤销「${row.name}」的已故标记，恢复在世？`, '撤销已故', { type: 'warning' })
+    } catch { return }
+    try {
+      const { data } = await api.post(`/members/${row.id}/unmark-deceased`)
+      ElMessage.success(data.updated ? '已撤销已故，恢复在世' : '未改动')
+      load()
+    } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+    return
+  }
   try {
     await ElMessageBox.confirm(`确定把「${row.name}」设为已故（卒年不详）？已有具体卒年的不会被覆盖。`, '设为已故', { type: 'warning' })
   } catch { return }

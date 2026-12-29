@@ -5,3 +5,11 @@ export function isDeceased(p) {
   return ['death_gregorian', 'death_lunar', 'death_ganzhi', 'death_era']
     .some(k => String(p[k] || '').trim() !== '')
 }
+
+// 标记型已故（点「设已故」误点可撤销）：death_era='已故' 且无具体去世日期。
+// 有具体日期/失考等标记的撤销不了，去编辑里改。
+export function isMarkerOnlyDeceased(p) {
+  if (!p) return false
+  return String(p.death_era || '').trim() === '已故' &&
+    ['death_gregorian', 'death_lunar', 'death_ganzhi'].every(k => String(p[k] || '').trim() === '')
+}

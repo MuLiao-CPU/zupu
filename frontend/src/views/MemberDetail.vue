@@ -31,7 +31,7 @@
                 </span>
               </el-tooltip>
               <el-button v-if="canEdit()" type="primary" size="small" @click="openEdit">编辑</el-button>
-              <el-button v-if="canEdit()" type="warning" plain size="small" :disabled="isDeceased(member)" @click="markDeceased">{{ isDeceased(member) ? '已故' : '设已故' }}</el-button>
+              <el-button v-if="canEdit()" type="warning" plain size="small" @click="toggleDeceased">{{ isDeceased(member) ? '撤销已故' : '设已故' }}</el-button>
               <el-button size="small" text @click="openVersions">修改历史</el-button>
               <el-button v-if="canViewDNA()" size="small" text type="primary" @click="openDNAMatch">DNA 比对</el-button>
             </div>
@@ -521,6 +521,7 @@ import { createMemberLabeler } from '../utils/memberLabel'
 import { burialMapUrl } from '../utils/geo'
 import { childAdoptLabel, childBirthParents, relationBirthParents } from '../utils/childAdoptDisplay'
 import { isDeceased } from '../utils/deceased'
+import { isDeceased, isMarkerOnlyDeceased } from '../utils/deceased'
 
 const buildId = __BUILD_ID__ || 'dev'
 const acctPw = ref({ visible: false, name: '', password: '' })
@@ -941,8 +942,20 @@ async function toggleLostContact(val) {
   }
 }
 
-// 直接设为已故（卒年不详）；已有卒年/标记不动
-async function markDeceased() {
+// 设已故 / 撤销已故（点错恢复在世）：只撤销标记型，有具体去世日期的去编辑里改
+async function toggleDeceased() {
+  if (isDeceased(member)) {
+    if (!isMarkerOnlyDeceased(member)) { ElMessage.warning('有具体去世日期/标记，不能直接撤销，请在编辑里修改'); return }
+    try {
+      await ElMessageBox.confirm(`确定撤销「${member.name || ''}」的已故标记，恢复在世？`, '撤销已故', { type: 'warning' })
+    } catch { return }
+    try {
+      const { data } = await api.post(`/members/${memberId}/unmark-deceased`)
+      ElMessage.success(data.updated ? '已撤销已故，恢复在世' : '未改动')
+      load()
+    } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+    return
+  }
   try {
     await ElMessageBox.confirm(`确定把「${member.name || ''}」设为已故（卒年不详）？已有具体卒年的不会被覆盖。`, '设为已故', { type: 'warning' })
   } catch { return }
