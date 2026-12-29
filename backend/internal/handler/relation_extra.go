@@ -95,6 +95,54 @@ func buildKinIndex(db *sql.DB) *kinIndex {
 		}
 		rows.Close()
 	}
+	// 继子（含养子/嗣子）随父：承嗣父（嗣父优先，其次养父/继父等）为亲属计算的父亲，
+	// 嗣母/养母为母亲；上下辈（祖辈/叔伯/子孙）都按承嗣父一系，与前端父映射同口径。
+	if arows, aerr := db.Query(`SELECT member_id, COALESCE(father_id,0), COALESCE(mother_id,0),
+		COALESCE(mother_spouse_id,0), COALESCE(kind,'嗣父') FROM member_adoptions ORDER BY id`); aerr == nil {
+		type adoptRow struct {
+			fatherID, motherID, motherSpouseID int64
+			kind                               string
+		}
+		best := map[int64]adoptRow{}
+		rank := func(kind string) int {
+			switch kind {
+			case "嗣父":
+				return 0
+			case "养父":
+				return 1
+			}
+			return 2
+		}
+		for arows.Next() {
+			var mid int64
+			var r adoptRow
+			if err := arows.Scan(&mid, &r.fatherID, &r.motherID, &r.motherSpouseID, &r.kind); err != nil {
+				continue
+			}
+			if r.fatherID <= 0 {
+				continue
+			}
+			if old, ok := best[mid]; !ok || rank(r.kind) < rank(old.kind) {
+				best[mid] = r
+			}
+		}
+		arows.Close()
+		for mid, r := range best {
+			n := idx.members[mid]
+			if n == nil {
+				continue
+			}
+			n.fatherID = r.fatherID
+			if r.motherID > 0 {
+				n.motherID = r.motherID
+				n.motherSpouseID = 0
+			} else if r.motherSpouseID > 0 {
+				n.motherSpouseID = r.motherSpouseID
+				n.motherID = 0
+			}
+		}
+	}
+
 	// 父母字段规范化（与读接口同口径）：father_id 指向女性且无母记录 → 视为把母亲写进了生父
 	for _, n := range idx.members {
 		if n.fatherID > 0 {
@@ -591,6 +639,13 @@ func collectKin(idx *kinIndex, self *kinNode) *kinCollector {
 				kc.add(ch, group, rel, kinPriDirect)
 				// 子女之配偶：儿子之妻=儿媳，女儿之夫=女婿
 				if depth == 1 {
+					for _, sp := range idx.spouseMembers(ch) {
+						if ch.gender == 1 {
+							kc.add(sp, "儿媳女婿", "儿媳", kinPriInLaw)
+						} else if ch.gender == 2 {
+							kc.add(sp, "儿媳女婿", "女婿", kinPriInLaw)
+						}
+					}
 					for _, sp := range ch.spouses {
 						if ch.gender == 1 {
 							kc.add(sp, "儿媳女婿", "儿媳", kinPriInLaw)
@@ -838,6 +893,50 @@ func collectKin(idx *kinIndex, self *kinNode) *kinCollector {
 		} else {
 			kc.add(f, "岳父母", "岳父", kinPriInLaw)
 			kc.add(m, "岳父母", "岳母", kinPriInLaw)
+		}
+	}
+
+	// ===== 妻族姻亲（赘婿随老婆）：内兄/内弟/大姨/小姨、岳祖父母、伯岳/叔岳/妻姑、内侄 =====
+	if self.gender != 2 {
+		for _, wife := range idx.spouseMembers(self) {
+			if wife.gender != 2 {
+				continue
+			}
+			for _, sib := range idx.siblingsOf(wife) {
+				age := kinAgeOrder(sib, wife) // -1 sib 年长于妻，1 年幼
+				switch {
+				case sib.gender == 2 && age < 0:
+					kc.add(sib, "妻族", "大姨", kinPriInLaw)
+				case sib.gender == 2 && age > 0:
+					kc.add(sib, "妻族", "小姨", kinPriInLaw)
+				case sib.gender == 2:
+					kc.add(sib, "妻族", "大小姨", kinPriInLaw)
+				case age < 0:
+					kc.add(sib, "妻族", "内兄", kinPriInLaw)
+				case age > 0:
+					kc.add(sib, "妻族", "内弟", kinPriInLaw)
+				default:
+					kc.add(sib, "妻族", "内兄弟", kinPriInLaw)
+				}
+				for _, c := range idx.childrenOf(sib) {
+					if c.gender == 2 {
+						kc.add(c, "妻族", "内侄女", kinPriInLaw)
+					} else {
+						kc.add(c, "妻族", "内侄", kinPriInLaw)
+					}
+				}
+			}
+			if wf := idx.fatherOf(wife); wf != nil {
+				kc.add(idx.fatherOf(wf), "妻族", "岳祖父", kinPriInLaw)
+				kc.add(idx.motherOf(wf), "妻族", "岳祖母", kinPriInLaw)
+				for _, u := range idx.siblingsOf(wf) {
+					if u.gender == 2 {
+						kc.add(u, "妻族", "妻姑母", kinPriInLaw)
+					} else {
+						kc.add(u, "妻族", kinElderTitle(u, wf, "伯岳父", "叔岳父", "叔伯岳父"), kinPriInLaw)
+					}
+				}
+			}
 		}
 	}
 
