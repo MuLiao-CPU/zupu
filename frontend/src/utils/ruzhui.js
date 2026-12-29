@@ -230,7 +230,7 @@ function ruzhuiIsAncestor(ancestorId, nodeId, byId) {
  *   _ruzhui_attach     true = 本份是挂岳父的赘婿节点
  *   generation         显示用世代（仅副本；库中 generation 不变）
  */
-export function decorateRuzhuiHang(members, allMembers) {
+export function decorateRuzhuiHang(members, allMembers, opts = {}) {
   const arr = Array.isArray(members) ? members : []
   if (!arr.length) return arr
   // byId = 当前视图可见成员；allById = 全量成员（用于推断妻/岳父——例如垂丝图默认隐藏女儿时，
@@ -263,12 +263,25 @@ export function decorateRuzhuiHang(members, allMembers) {
     const fatherGen = Number(father.generation) || 0
     const targetGen = Math.max(fatherGen + 1, Number(wife.generation) || 0)
     attached.push({ id, fatherId, wifeId, targetGen })
+    // 妻子成员名是准名：配偶记录旧名显示层同步为成员名，不改库
+    const wifeName = String(wife.name || ((wife.surname || '') + (wife.given_name || '')) || '').trim()
+    let spouses = Array.isArray(m.spouses) ? m.spouses.map(sp => ({ ...sp })) : []
+    const spIdx = spouses.findIndex(sp => sp && [sp.linked_member_id, sp.partner_member_id].some(v => Number(v) === wifeId))
+    const syncSp = (sp) => ({ ...sp, name: wifeName || sp.name, surname: wife.surname || sp.surname || '', given_name: wife.given_name || sp.given_name || '', linked_member_id: wifeId, partner_member_id: wifeId, type: sp.type || '正配' })
+    if (spIdx >= 0) spouses[spIdx] = syncSp(spouses[spIdx])
+    else {
+      const first = spouses.findIndex(sp => sp && (sp.type === '正配' || !sp.type))
+      if (first >= 0) spouses[first] = syncSp(spouses[first])
+      else if (wifeName) spouses = [{ name: wifeName, surname: wife.surname || '', given_name: wife.given_name || '', type: '正配', linked_member_id: wifeId, partner_member_id: wifeId }, ...spouses]
+    }
     overrides.set(id, {
       _ruzhui_father_id: fatherId,
       _ruzhui_wife_id: wifeId,
+      _ruzhui_wife_name: wifeName,
       _ruzhui_attach: true,
       _ruzhui_base_gen: targetGen,
-      generation: targetGen
+      generation: targetGen,
+      spouses
     })
   }
   if (!attached.length) return arr
@@ -305,8 +318,20 @@ export function decorateRuzhuiHang(members, allMembers) {
       }
     }
   }
-  return arr.map(m => {
+  const mapped = arr.map(m => {
     const o = overrides.get(Number(m && m.id) || 0)
     return o ? { ...m, ...o } : m
   })
+  if (!opts.mergeWife) return mapped
+  // 树图只出一组：妻子主节点并入女婿组（妻作配偶显示、子女随女婿线），
+  // 否则妻子带女婿、女婿单列带正配重复两组。妻另有他夫子女时不合并，防丢支。
+  const mergeWifeIds = new Set()
+  for (const at of attached) {
+    if (!byId.has(at.wifeId)) continue
+    const wife = byId.get(at.wifeId)
+    if (Array.isArray(wife.adoptions) && wife.adoptions.length) continue
+    const otherChild = arr.some(c => c && Number(c.mother_id) === at.wifeId && Number(c.father_id) && Number(c.father_id) !== at.id)
+    if (!otherChild) mergeWifeIds.add(at.wifeId)
+  }
+  return mapped.filter(m => !mergeWifeIds.has(Number(m && m.id) || 0))
 }

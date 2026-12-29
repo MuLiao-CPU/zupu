@@ -443,7 +443,7 @@ const layout = computed(() => {
     waijiBoundaryY.value = 0
     const bandXs = []   // 各始祖分带的起始 x（供模板重复画世代标签）
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代
-  const raw = decorateRuzhuiHang(members.value || [])
+  const raw = decorateRuzhuiHang(members.value || [], members.value || [], { mergeWife: true })
   // 全部成员都渲染（多始祖由后面的分带逻辑处理）
   const base = raw
 

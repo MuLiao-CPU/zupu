@@ -322,7 +322,7 @@ const WAIGI_GAP = 80   // 外纪/内纪分界间距
  */
 const tree = computed(() => {
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代
-  const list = decorateRuzhuiHang(visibleMembers.value, members.value)
+  const list = decorateRuzhuiHang(visibleMembers.value, members.value, { mergeWife: true })
   if (!list.length) return { layoutNodes: [], connections: [] }
 
   // 1. 建索引
