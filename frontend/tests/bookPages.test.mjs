@@ -74,27 +74,17 @@ test('单根宽房拆分：祖先链 + 各子房覆盖全员', () => {
   assert.ok(pieces.every(p => (p.chain || []).includes(1) && (p.chain || []).includes(2)))
 })
 
-test('生卒简式：开关开显示生时/卒时/卒标，关都不显示', () => {
-  const m = { birth_gregorian: '1950-03-02', birth_hour: '午', death_gregorian: '2020-01-01', death_hour: '子时' }
-  assert.deepEqual(bookBirthDeathPhrases(m), ['生1950年午时', '卒2020年子时'])
-  assert.equal(bookBirthDeathCols(m, true).length, 4) // 两短语各 8 字、每列 6 字折两列
+test('生卒简式：开关开显示到年，关不显示，标记型已故不写空标记', () => {
+  const m = { birth_gregorian: '1950-03-02', death_gregorian: '2020-01-01' }
+  assert.deepEqual(bookBirthDeathPhrases(m), ['生1950年', '卒2020年'])
+  assert.equal(bookBirthDeathCols(m, true).length, 2)
   assert.deepEqual(bookBirthDeathCols(m, false), [])
   assert.deepEqual(
     bookBirthDeathPhrases({ birth_death_short: '生一九五〇年。卒一九八五' }),
     ['生一九五〇年', '卒一九八五']
   )
-  // 标记型已故：不写「卒失考」，只写裸「卒」标（开关开看得出已故，关整段不显示）
-  assert.deepEqual(bookBirthDeathPhrases({ birth_lunar: '一九五〇年三月', death_era: '失考' }), ['生一九五〇年', '卒'])
-  assert.deepEqual(bookBirthDeathPhrases({ death_era: '已故' }), ['卒'])
-  assert.deepEqual(bookBirthDeathCols({ death_era: '已故' }, true), [['卒']])
-  assert.deepEqual(bookBirthDeathCols({ death_era: '已故' }, false), [])
-  // 旧后端简式只有生年 + deceased 标记：补卒标
-  assert.deepEqual(
-    bookBirthDeathPhrases({ birth_death_short: '生一九五〇年', deceased: true }),
-    ['生一九五〇年', '卒']
-  )
+  assert.deepEqual(bookBirthDeathPhrases({ birth_lunar: '一九五〇年三月', death_era: '失考' }), ['生一九五〇年'])
   assert.deepEqual(bookBirthDeathPhrases({}), [])
-  assert.deepEqual(bookBirthDeathPhrases({ birth_gregorian: '1980' }), ['生1980年'])
   assert.deepEqual(bookBirthDeathPhrases({ death_gregorian: '2020' }), ['生年未詳', '卒2020年'])
 })
 

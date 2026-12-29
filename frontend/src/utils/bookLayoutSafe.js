@@ -80,6 +80,50 @@ export function safeSubtreeIds(kidsOf, rootId) {
   return out
 }
 
+// 未能按房支排入世系图的人：按挂接情况分类，警告文案要说清「哪部分、为什么」，
+// 不能只报人数和名字（属主 2026-12-29：横幅只说 11 人没排进，看不出是哪部分出问题）。
+// ctx: { byId: Map(id->member), parentIdOf(m)->父id, cutIds: 成环切边 id 数组, nameOf(m) }
+export function classifyUnplaced(miss, ctx) {
+  const { byId, parentIdOf, cutIds } = ctx || {}
+  const cut = new Set(cutIds || [])
+  const groups = { parentMissing: [], noParent: [], genMismatch: [], cycle: [], other: [] }
+  ;(miss || []).forEach((m) => {
+    const pid = parentIdOf ? Number(parentIdOf(m)) || 0 : 0
+    const parent = pid && byId ? byId.get(pid) : null
+    if (cut.has(Number(m.id))) groups.cycle.push(m)
+    else if (pid && !parent) groups.parentMissing.push(m)
+    else if (!pid) groups.noParent.push(m)
+    else if (parent && (Number(m.generation) || 0) - (Number(parent.generation) || 0) !== 1) groups.genMismatch.push(m)
+    else groups.other.push(m)
+  })
+  return groups
+}
+
+const UNPLACED_LABELS = [
+  ['parentMissing', '父辈不在当前名单（断线/未挂接）'],
+  ['noParent', '无父辈挂接（独立根/占位）'],
+  ['genMismatch', '世代与父辈不一致'],
+  ['cycle', '父位成环已切边'],
+  ['other', '排版未覆盖']
+]
+
+// rescued=true：已补排在世系图末尾（人不丢，只提示核对挂接）；false：真没排进去。
+export function unplacedBookNote(miss, ctx, rescued) {
+  const list = miss || []
+  if (!list.length) return ''
+  const nameOf = (ctx && ctx.nameOf) || (m => m.name || '（无名）')
+  const names = list.slice(0, 10).map(nameOf).join('、') + (list.length > 10 ? '…' : '')
+  const groups = classifyUnplaced(list, ctx)
+  const reasons = UNPLACED_LABELS
+    .filter(([k]) => groups[k].length)
+    .map(([k, label]) => `${label} ${groups[k].length} 人`)
+    .join('、')
+  const head = rescued
+    ? `⚠ 有 ${list.length} 人未能按房支排入世系图（五世一图），已补排在世系图末尾「补排」段，人不丢失：${names}。`
+    : `⚠ 有 ${list.length} 人没排进世系图（五世一图）书页：${names}。`
+  return head + (reasons ? `原因分类：${reasons}。请核对这些人的父辈挂接与世代。` : '')
+}
+
 // 排版失败友好提示（堆栈只进控制台，不直接显示给用户）
 export function bookLayoutErrorText(e) {
   try { console.error('[书页排版]', e) } catch (_) { /* ignore */ }

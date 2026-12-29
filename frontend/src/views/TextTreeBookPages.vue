@@ -39,6 +39,10 @@
                 </g>
                 <text v-for="(ch, ci) in n.chars" :key="'nm' + ci" :x="n.x" :y="n.top + 12 + ci * 18"
                       text-anchor="middle" font-size="17" fill="#2f2a22" class="nm">{{ ch }}</text>
+                <g v-for="(col, ci) in n.bdCols" :key="'bd' + ci">
+                  <text v-for="(ch, mi) in col" :key="mi" :x="n.x + n.bdDx + ci * 13" :y="n.top + 12 + mi * 12"
+                        text-anchor="middle" font-size="11" fill="#8a7f6d" class="nm">{{ ch }}</text>
+                </g>
                 <g v-for="(sp, si) in n.spouses" :key="'sp' + si">
                   <text v-for="(ch, ci) in sp.chars" :key="'sc' + ci" :x="n.x + sp.x" :y="n.top + 12 + ci * 17"
                         text-anchor="middle" font-size="15" fill="#7a6a52" class="nm">{{ ch }}</text>
@@ -55,7 +59,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, shallowRef, computed, onMounted } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
@@ -64,13 +68,14 @@ import { spouseTypeText } from '../utils/sonInLaw'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { spouseDisplayName } from '../utils/spouseDisplay'
 import { lineageParentId } from '../utils/lineage'
-import { dedupeMembersById, safeParentOf, safeSubtreeIds, bookLayoutErrorText } from '../utils/bookLayoutSafe'
+import { dedupeMembersById, safeParentOf, safeSubtreeIds, bookLayoutErrorText, unplacedBookNote } from '../utils/bookLayoutSafe'
+import { bookBirthDeathCols } from '../utils/bookBirthDeath'
 import { compareSiblings } from '../utils/rank'
 import BookPageChrome from './BookPageChrome.vue'
 import { loadShowBirthDeath, parseSwitchValue, showBirthDeathState } from '../utils/birthDeathSetting'
 
 defineProps({ tanghao: { type: String, default: '族譜' } })
-const members = ref([])
+const members = shallowRef([]) // 1800 人规模：排版只读，避免深响应式代理整表
 const ruzhuiHangOn = ref(true) // 入赘挂岳父开关（后台设置，默认开）
 const spouseShowName = ref(false) // 谱书配偶名稱（服务器设置，默认关=王氏）
 const compoundSurnames = ref([])
@@ -170,6 +175,15 @@ const pages = computed(() => {
     })
     childrenOf.forEach(a => a.sort(compareSiblings))
     const kidsOf = id => childrenOf.get(id) || []
+    const bdCache = new Map()
+    const bdColsOf = (id) => {
+      if (!bdCache.has(id)) bdCache.set(id, bookBirthDeathCols(byId.get(id), showBirthDeathState.value))
+      return bdCache.get(id)
+    }
+    const bdDxOf = (id) => {
+      const sps = byId.get(id)?.spouses || []
+      return sps.length ? sps.length * SPW + 16 : 16
+    }
     const subtree = (id) => safeSubtreeIds(kidsOf, id) // 任意深度的后代（visited 防环）
 
     /* ===== 1. 分数据：按五世窗口切，窗口内再按「房」（窗口首世的人）拆块 ===== */
@@ -199,11 +213,12 @@ const pages = computed(() => {
     function layoutBlock(idsIn) {
       const ids = [...new Set(idsIn)]
       const set = new Set(ids)
-      const rpOf = (id) => {                   // 名字右侧到配偶结束的宽度
+      const rpOf = (id) => {                   // 名字右侧到配偶/生卒列结束的宽度
         const sps = byId.get(id)?.spouses || []
-        if (!sps.length) return 12            // 没有配偶：只留右侧小字
-        // 配偶列 + 右侧名分小字（女儿配偶写 入赘/女婿，不再另占标签列）
-        return sps.length * SPW + 20
+        let r = sps.length ? sps.length * SPW + 20 : 12
+        const bd = bdColsOf(id)
+        if (bd.length) r = Math.max(r, bdDxOf(id) + (bd.length - 1) * 13 + 8)
+        return r
       }
       const wOf = id => LP + rpOf(id)
       const kidsIn = id => kidsOf(id).filter(k => set.has(k.id)).map(k => k.id)
@@ -294,7 +309,8 @@ const pages = computed(() => {
         return {
           id, x: b.L.X.get(id), top: b.L.Y.get(id),
           chars: Array.from(nm(m)), rankChars: rankChars(m), markCols: markCols(m, kidsOf(id).length > 0),
-          spouses: buildSpouses(m.spouses || [], m.gender)
+          spouses: buildSpouses(m.spouses || [], m.gender),
+          bdCols: bdColsOf(id), bdDx: bdDxOf(id)
         }
       })
       const lines = []
@@ -408,7 +424,9 @@ const missingNote = computed(() => {
   const placed = new Set()
   ;(pages.value || []).forEach((pg) => pg.blocks.forEach((b) => b.nodes.forEach((n) => placed.add(n.id))))
   const miss = list.filter(m => !placed.has(m.id))
-  return miss.length ? `⚠ 有 ${miss.length} 人没排进书页：${miss.slice(0, 10).map(nm).join('、')}${miss.length > 10 ? '…' : ''}` : ''
+  if (!miss.length) return ''
+  const byId = new Map(list.map(m => [m.id, m]))
+  return unplacedBookNote(miss, { byId, nameOf: nm, parentIdOf: (m) => lineageParentId(m) }, false)
 })
 
 function printAll() { window.print() }
@@ -448,6 +466,9 @@ onMounted(async () => {
 .bp-hint { color: #999; font-size: 12px; }
 .bp-err { background: #fff1f0; border: 1px solid #ffa39e; color: #a8071a; padding: 6px 10px; font-size: 12px; white-space: pre-wrap; margin-bottom: 10px; }
 .bp-page { background: #fff; margin-bottom: 16px; }
+@media screen {
+  .bp-page { content-visibility: auto; contain-intrinsic-height: auto 1123px; }
+}
 /* SVG 与 .page-body 同尺寸（1507×1087）：1 单位 = 1px，不 letterbox、不裁底 */
 .bp-svg { width: 100%; height: 100%; display: block; }
 .nm { font-family: "Songti SC", "SimSun", "STSong", "宋体", serif; }
@@ -455,6 +476,6 @@ onMounted(async () => {
   @page { size: A3 landscape; margin: 0; }
   .bp-bar, .bp-float { display: none !important; }
   .bp-wrap { padding: 0; }
-  .bp-page { margin: 0; page-break-after: always; break-after: page; }
+  .bp-page { margin: 0; page-break-after: always; break-after: page; content-visibility: visible; }
 }
 </style>
