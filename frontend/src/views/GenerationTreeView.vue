@@ -189,6 +189,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
+import { bookLayoutErrorText } from '../utils/bookLayoutSafe'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { daughterSpouseLabel } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
@@ -1068,7 +1069,7 @@ const layout = computed(() => {
 
   return { nodes, connections, rows, bands: bandXs, w: contentW.value, h: contentH.value }
   } catch (e) {
-    layoutError.value = String((e && e.stack) || e)
+    layoutError.value = bookLayoutErrorText(e)
     return { nodes: [], connections: [], rows: [], bands: [], w: 1000, h: 600 }
   }
 })

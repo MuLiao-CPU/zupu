@@ -80,6 +80,7 @@ import { spouseMaritalMark } from '../utils/spouseStatus'
 import { spouseTypeText } from '../utils/sonInLaw'
 import { spouseDisplayName } from '../utils/spouseDisplay'
 import { lineageParentId } from '../utils/lineage'
+import { dedupeMembersById, safeParentOf, safeSubtreeIds, bookLayoutErrorText } from '../utils/bookLayoutSafe'
 import { compareSiblings } from '../utils/rank'
 import { groupChildrenByMother, motherGroupIndex as motherGroupIndexOf, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
 import BookPageChrome from './BookPageChrome.vue'
@@ -182,11 +183,14 @@ const SPAN = 5
 const pages = computed(() => {
   errMsg.value = ''
   try {
-    // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变
-    const list = decorateRuzhuiHang(members.value || [])
+    // 入赘挂岳父复用作者 decorateRuzhuiHang；去重防重复行撑爆排版
+    const list = dedupeMembersById(decorateRuzhuiHang(members.value || []))
     if (!list.length) return []
     const genOf = m => Number(m.generation) || 0
     const byId = new Map(list.map(m => [m.id, m]))
+    // 防环：父位成环时切断环边按独立根排，人不丢失、不溢出
+    const { parentOf, cutIds } = safeParentOf(list, (m) => lineageParentId(m))
+    if (cutIds.length) console.warn('[书页排版] 父位成环，已切断环边按独立根排版', cutIds)
     const childrenOf = new Map()
     list.forEach((m) => {
       const f = lineageParentId(m)
@@ -205,11 +209,7 @@ const pages = computed(() => {
     childrenOf.forEach(a => a.sort((x, y) =>
       motherGroupIndex(x) - motherGroupIndex(y) || compareSiblings(x, y)))
     const kidsOf = id => childrenOf.get(id) || []
-    const subtree = (id) => {           // 任意深度的后代
-      const out = [], st = [id]
-      while (st.length) { const c = st.pop(); out.push(c); kidsOf(c).forEach(k => st.push(k.id)) }
-      return out
-    }
+    const subtree = (id) => safeSubtreeIds(kidsOf, id) // 任意深度的后代（visited 防环）
     // 配偶列：一人一列；名字超过 3 字就折成并排两列（竖排 4 字会溢出到下一世，压住儿子名字）
     const SP_COL_MAX = 3
     const SP_COL_STEP = 16          // 同一配偶的第二列再往右移多少（15px 字最小 15，取 16 留缝）
@@ -241,24 +241,43 @@ const pages = computed(() => {
     }
 
     /* ===== 1. 房：单档排版（不折带），坐标以本房最左墨迹为 0 ===== */
-    function roomLayout(ids) {
+    function roomLayout(idsIn) {
+      const ids = [...new Set(idsIn)]
       const set = new Set(ids)
       const kidsIn = id => kidsOf(id).filter(k => set.has(k.id)).map(k => k.id)
       const nx = new Map()
       let cursor = 0
-      const place = (id) => {
-        const startC = cursor
-        const ks = kidsIn(id)
-        if (!ks.length) { nx.set(id, cursor + LP); cursor += LP + rpInk(id) + COL_GAP; return }
-        ks.forEach(k => place(k))
-        const xs = ks.map(k => nx.get(k))
-        let cx = (Math.min(...xs) + Math.max(...xs)) / 2
-        if (cx - LP < startC) cx = startC + LP     // 父名不能压住左边已经排好的内容
-        nx.set(id, cx)
-        cursor = Math.max(cursor, cx + rpInk(id) + COL_GAP)
+      // 迭代后序排版（原递归 place：父位成环/深链会 Maximum call stack size exceeded 整支丢失）
+      const place = (rootId) => {
+        const stack = [{ id: rootId, stage: 0, startC: 0, ks: null }]
+        const seen = new Set()
+        while (stack.length) {
+          const fr = stack[stack.length - 1]
+          if (fr.stage === 0) {
+            if (seen.has(fr.id)) { stack.pop(); continue }
+            seen.add(fr.id)
+            fr.startC = cursor
+            fr.ks = kidsIn(fr.id).filter(k => !seen.has(k))
+            if (!fr.ks.length) {
+              nx.set(fr.id, cursor + LP); cursor += LP + rpInk(fr.id) + COL_GAP
+              stack.pop(); continue
+            }
+            fr.stage = 1
+            for (let i = fr.ks.length - 1; i >= 0; i--) stack.push({ id: fr.ks[i], stage: 0, startC: 0, ks: null })
+          } else {
+            const xs = fr.ks.map(k => nx.get(k)).filter(v => v != null)
+            let cx = xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : cursor + LP
+            if (cx - LP < fr.startC) cx = fr.startC + LP // 父名不能压住左边已经排好的内容
+            nx.set(fr.id, cx)
+            cursor = Math.max(cursor, cx + rpInk(fr.id) + COL_GAP)
+            stack.pop()
+          }
+        }
       }
-      const rootsIn = ids.filter(id => !set.has(lineageParentId(byId.get(id))))
+      let rootsIn = ids.filter(id => !set.has(parentOf(byId.get(id))))
+      if (!rootsIn.length && ids.length) rootsIn = [ids[0]] // 全员成环兜底（防环切边后正常不会走到）
       rootsIn.forEach((r, i) => { if (i) cursor += 20; place(r) })
+      ids.forEach(id => { if (!nx.has(id)) { nx.set(id, cursor + LP); cursor += LP + rpInk(id) + COL_GAP } }) // 没排到的补列，人不丢失
       const xmin = Math.min(...ids.map(id => nx.get(id) - lfInk(id)))
       const xmax = Math.max(...ids.map(id => nx.get(id) + rpInk(id)))
       const gs = ids.map(id => genOf(byId.get(id)))
@@ -268,7 +287,8 @@ const pages = computed(() => {
     }
 
     /* ===== 2. 单房装不进半个半幅时：按分支拆成几段；每段自带祖先链（chain），段内只画一次 ===== */
-    function splitRoom(ids, depth = 0, prefix = []) {
+    function splitRoom(idsIn, depth = 0, prefix = []) {
+      const ids = [...new Set(idsIn)]
       const L = roomLayout(ids)
       // 装得下 / 不可再拆：原样成段（prefix 是本段的祖先链，[] = 房首段）
       if (L.w <= BLOCK_AREA || ids.length <= 1 || depth > 6) {
@@ -758,14 +778,14 @@ const pages = computed(() => {
 
     return out
   } catch (e) {
-    errMsg.value = String((e && e.stack) || e)
+    errMsg.value = bookLayoutErrorText(e) // 堆栈只进控制台，不直接显示给用户
     return []
   }
 })
 
 // 自检：把「本库里所有成员」与「已经排进书页的成员」比一遍，漏了谁直接列出来
 const missingNote = computed(() => {
-  const list = members.value || []
+  const list = dedupeMembersById(members.value || [])
   if (!list.length) return ''
   const placed = new Set()
   ;(pages.value || []).forEach((pg) => pg.segs.forEach((seg) => seg.blocks.forEach((b) => b.nodes.forEach((n) => placed.add(n.id)))))

@@ -669,16 +669,25 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 	}
 
 	// 全树 DFS（长子优先），用于按世代取成员
+	// 全树 DFS（长子优先）：迭代 + visited，父位成环/重复挂载不无限展开
 	var order []*chuiZhuNode
-	var dfs func(n *chuiZhuNode)
-	dfs = func(n *chuiZhuNode) {
-		order = append(order, n)
-		for _, c := range n.children {
-			dfs(c)
+	{
+		seen := map[*chuiZhuNode]bool{}
+		for _, r := range innerRoots {
+			stack := []*chuiZhuNode{r}
+			for len(stack) > 0 {
+				n := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				if n == nil || seen[n] {
+					continue
+				}
+				seen[n] = true
+				order = append(order, n)
+				for i := len(n.children) - 1; i >= 0; i-- {
+					stack = append(stack, n.children[i])
+				}
+			}
 		}
-	}
-	for _, r := range innerRoots {
-		dfs(r)
 	}
 
 	// 生成全部页面（广度优先：「起世」各「提」→ 起世+4各人 → +4各人 → …）
@@ -720,11 +729,16 @@ func buildChuiZhuPage(head *chuiZhuNode, startGen, idx int, step int, dateDispla
 	gens := make([][]*chuiZhuNode, step+1)
 	gens[0] = []*chuiZhuNode{head}
 
+	seenWalk := map[*chuiZhuNode]bool{head: true}
 	var walk func(n *chuiZhuNode)
 	walk = func(n *chuiZhuNode) {
 		for _, c := range n.children {
+			if seenWalk[c] {
+				continue // 成环/重复挂载：同一人一页只排一次
+			}
 			ci := int(c.generation) - startGen
 			if ci >= 1 && ci < step+1 {
+				seenWalk[c] = true
 				gens[ci] = append(gens[ci], c)
 				if ci < step {
 					walk(c)
@@ -736,8 +750,14 @@ func buildChuiZhuPage(head *chuiZhuNode, startGen, idx int, step int, dateDispla
 
 	// 页内叶子权重（父 span = 诸子 span 之和；页末排 span=1）
 	leafGen := startGen + step
+	seenLayout := map[*chuiZhuNode]bool{}
 	var layout func(n *chuiZhuNode) int
 	layout = func(n *chuiZhuNode) int {
+		if seenLayout[n] {
+			return 0 // 成环边不计权重，防无限递归
+		}
+		seenLayout[n] = true
+		defer delete(seenLayout, n)
 		if len(n.children) == 0 || int(n.generation) >= leafGen {
 			n.span = 1
 			return 1
@@ -745,6 +765,9 @@ func buildChuiZhuPage(head *chuiZhuNode, startGen, idx int, step int, dateDispla
 		total := 0
 		for _, c := range n.children {
 			total += layout(c)
+		}
+		if total == 0 {
+			total = 1
 		}
 		n.span = total
 		return total

@@ -19,11 +19,11 @@ export function memberKnown(m) {
 // 已知项文本 → 老谱标注：已知的先列，再补缺失项 + 「失考」，无子女再缀「子嗣失考」
 // known: { birth, death, burial }（值 = 已格式化文本，缺失传 ''/undefined；burial 传纯地名）
 // showKnown=false 时只写缺失项（世系图/宝塔式等图形版面用，不显示生卒）
-export function lostContactText(known, hasChildren = false, showKnown = true, omitDeath = false) {
+export function lostContactText(known, hasChildren = false, showKnown = true, omitDeath = false, omitBirth = false) {
   const k = known || {}
   const parts = []
   const miss = []
-  if (k.birth) { if (showKnown) parts.push(k.birth) } else miss.push('生')
+  if (!omitBirth) { if (k.birth) { if (showKnown) parts.push(k.birth) } else miss.push('生') }
   if (!omitDeath) { if (k.death) { if (showKnown) parts.push(k.death) } else miss.push('殁') }
   if (k.burial) { if (showKnown) parts.push('葬' + k.burial) } else miss.push('葬')
   if (miss.length) parts.push(miss.join('') + '失考')

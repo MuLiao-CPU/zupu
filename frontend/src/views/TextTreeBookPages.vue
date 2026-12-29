@@ -64,6 +64,7 @@ import { spouseTypeText } from '../utils/sonInLaw'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { spouseDisplayName } from '../utils/spouseDisplay'
 import { lineageParentId } from '../utils/lineage'
+import { dedupeMembersById, safeParentOf, safeSubtreeIds, bookLayoutErrorText } from '../utils/bookLayoutSafe'
 import { compareSiblings } from '../utils/rank'
 import BookPageChrome from './BookPageChrome.vue'
 
@@ -150,11 +151,14 @@ const SPAN = 5
 const pages = computed(() => {
   errMsg.value = ''
   try {
-    // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变
-    const list = decorateRuzhuiHang(members.value || [])
+    // 入赘挂岳父复用作者 decorateRuzhuiHang；去重防重复行撑爆排版
+    const list = dedupeMembersById(decorateRuzhuiHang(members.value || []))
     if (!list.length) return []
     const genOf = m => Number(m.generation) || 0
     const byId = new Map(list.map(m => [m.id, m]))
+    // 防环：父位成环时切断环边按独立根排，人不丢失、不溢出
+    const { parentOf, cutIds } = safeParentOf(list, (m) => lineageParentId(m))
+    if (cutIds.length) console.warn('[书页排版] 父位成环，已切断环边按独立根排版', cutIds)
     const childrenOf = new Map()
     list.forEach((m) => {
       const f = lineageParentId(m)
@@ -164,11 +168,7 @@ const pages = computed(() => {
     })
     childrenOf.forEach(a => a.sort(compareSiblings))
     const kidsOf = id => childrenOf.get(id) || []
-    const subtree = (id) => {           // 任意深度的后代
-      const out = [], st = [id]
-      while (st.length) { const c = st.pop(); out.push(c); kidsOf(c).forEach(k => st.push(k.id)) }
-      return out
-    }
+    const subtree = (id) => safeSubtreeIds(kidsOf, id) // 任意深度的后代（visited 防环）
 
     /* ===== 1. 分数据：按五世窗口切，窗口内再按「房」（窗口首世的人）拆块 ===== */
     const gens = list.map(genOf)
@@ -194,7 +194,8 @@ const pages = computed(() => {
        带内：叶子按顺序占列、父居中；每带左侧留 LABEL_W 写「第X世」，名字不越出书芯。 */
     const MAXW = BOX_W - GUTTER * 2
     const usable = MAXW - LABEL_W - 8          // 每带可用的横向宽度
-    function layoutBlock(ids) {
+    function layoutBlock(idsIn) {
+      const ids = [...new Set(idsIn)]
       const set = new Set(ids)
       const rpOf = (id) => {                   // 名字右侧到配偶结束的宽度
         const sps = byId.get(id)?.spouses || []
@@ -207,20 +208,37 @@ const pages = computed(() => {
       // ① 自然排版（先不分带）
       const nx = new Map()
       let cursor = 0
-      const place = (id, depth) => {
-        const startC = cursor
-        const ks = kidsIn(id)
-        if (!ks.length) { nx.set(id, cursor + LP); cursor += wOf(id) + COL_GAP; return }
-        ks.forEach(k => place(k, depth + 1))
-        const xs = ks.map(k => nx.get(k))
-        let cx = (Math.min(...xs) + Math.max(...xs)) / 2
-        if (cx - LP < startC) cx = startC + LP        // 父名不能压住左边已经排好的内容
-        nx.set(id, cx)
-        // 父比子女宽时，把游标推到父的右沿之后，免得下一个子树压上来
-        cursor = Math.max(cursor, cx + rpOf(id) + COL_GAP)
+      // 迭代后序排版（原递归 place：父位成环/深链会 Maximum call stack size exceeded 整支丢失）
+      const place = (rootId) => {
+        const stack = [{ id: rootId, stage: 0, startC: 0, ks: null }]
+        const seen = new Set()
+        while (stack.length) {
+          const fr = stack[stack.length - 1]
+          if (fr.stage === 0) {
+            if (seen.has(fr.id)) { stack.pop(); continue }
+            seen.add(fr.id)
+            fr.startC = cursor
+            fr.ks = kidsIn(fr.id).filter(k => !seen.has(k))
+            if (!fr.ks.length) {
+              nx.set(fr.id, cursor + LP); cursor += wOf(fr.id) + COL_GAP
+              stack.pop(); continue
+            }
+            fr.stage = 1
+            for (let i = fr.ks.length - 1; i >= 0; i--) stack.push({ id: fr.ks[i], stage: 0, startC: 0, ks: null })
+          } else {
+            const xs = fr.ks.map(k => nx.get(k)).filter(v => v != null)
+            let cx = xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : cursor + LP
+            if (cx - LP < fr.startC) cx = fr.startC + LP // 父名不能压住左边已经排好的内容
+            nx.set(fr.id, cx)
+            cursor = Math.max(cursor, cx + rpOf(fr.id) + COL_GAP)
+            stack.pop()
+          }
+        }
       }
-      const rootsIn = ids.filter(id => !set.has(lineageParentId(byId.get(id))))
-      rootsIn.forEach((r, i) => { if (i) cursor += 20; place(r, 0) })
+      let rootsIn = ids.filter(id => !set.has(parentOf(byId.get(id))))
+      if (!rootsIn.length && ids.length) rootsIn = [ids[0]]
+      rootsIn.forEach((r, i) => { if (i) cursor += 20; place(r) })
+      ids.forEach(id => { if (!nx.has(id)) { nx.set(id, cursor + LP); cursor += wOf(id) + COL_GAP } })
       const natW = Math.max(...ids.map(id => nx.get(id) + rpOf(id))) + 8
       // ② 超过一带宽就按 x 折成上下几带
       const nBands = Math.max(1, Math.ceil(natW / usable))
@@ -376,14 +394,14 @@ const pages = computed(() => {
       ear: genLabel(pg.g0) + '至' + genLabel(pg.g1)
     }))
   } catch (e) {
-    errMsg.value = String((e && e.stack) || e)
+    errMsg.value = bookLayoutErrorText(e) // 堆栈只进控制台，不直接显示给用户
     return []
   }
 })
 
 // 自检：把「本库里所有成员」与「已经排进书页的成员」比一遍，漏了谁直接列出来
 const missingNote = computed(() => {
-  const list = members.value || []
+  const list = dedupeMembersById(members.value || [])
   if (!list.length) return ''
   const placed = new Set()
   ;(pages.value || []).forEach((pg) => pg.blocks.forEach((b) => b.nodes.forEach((n) => placed.add(n.id))))

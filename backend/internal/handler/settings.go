@@ -564,6 +564,7 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	var diejiShowSisters string
 	var chuizhuShowDaughters string
 	var spouseShowName string
+	var chuizhuShowDeathYear string
 	var motherDefault string
 	var dateDisplayMode string
 	var xiuci, titleWithXiuci string
@@ -588,6 +589,8 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_daughters'), '1')`).Scan(&chuizhuShowDaughters)
 	// 谱书配偶是否显示本人姓名：默认关（值是 '0' 或没有该键 → 仍写「王氏」）
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'spouse_show_name'), '0')`).Scan(&spouseShowName)
+	// 苏氏垂珠体生卒开关（键沿用 chuizhu_show_death_year）：默认开，关时生年卒年都不显示
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_death_year'), '1')`).Scan(&chuizhuShowDeathYear)
 	// 子女未填生母时是否按「单配偶自动 / 多配偶归正配」推断分组：默认关（不猜母亲，保持旧外观）
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'mother_default'), '0')`).Scan(&motherDefault)
 	// 日期显示口径：三态（auto 按各自记录 / solar 全部公历 / lunar 全部农历），默认 auto
@@ -612,12 +615,13 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 		"shizu_name": shizuName, "shizu_bio": shizuBio,
 		"shiqianzu_name": shiqianzuName, "shiqianzu_place": shiqianzuPlace,
 		"totem_image": totemImage, "totem_style": totemStyle,
-		"totem_font_size":        totemFontSize,
-		"dieji_show_sisters":     diejiShowSisters != "0",
-		"chuizhu_show_daughters": chuizhuShowDaughters != "0",
-		"spouse_show_name":       spouseShowName == "1" || spouseShowName == "true",
-		"mother_default":         motherDefault == "1" || motherDefault == "true",
-		"date_display_mode":      dateDisplayMode,
+		"totem_font_size":         totemFontSize,
+		"dieji_show_sisters":      diejiShowSisters != "0",
+		"chuizhu_show_daughters":  chuizhuShowDaughters != "0",
+		"spouse_show_name":        spouseShowName == "1" || spouseShowName == "true",
+		"chuizhu_show_death_year": chuizhuShowDeathYear != "0",
+		"mother_default":          motherDefault == "1" || motherDefault == "true",
+		"date_display_mode":       dateDisplayMode,
 		// 兼容旧前端/旧脚本：布尔值表示是否「全部按农历」
 		"date_display_lunar":    dateDisplayMode == dbpkg.DateDisplayLunar,
 		"allow_foreign_surname": AllowForeignSurname(h.DB),
@@ -662,6 +666,7 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 		DiejiShowSisters     *bool   `json:"dieji_show_sisters"`
 		ChuizhuShowDaughters *bool   `json:"chuizhu_show_daughters"`
 		SpouseShowName       *bool   `json:"spouse_show_name"`
+		ChuizhuShowDeathYear *bool   `json:"chuizhu_show_death_year"`
 		MotherDefault        *bool   `json:"mother_default"`
 		DateDisplayMode      *string `json:"date_display_mode"`
 		DateDisplayLunar     *bool   `json:"date_display_lunar"` // 兼容旧客户端（true→lunar，false→auto）
@@ -777,6 +782,14 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 			v = "1"
 		}
 		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('spouse_show_name', ?)`, v)
+	}
+	// 苏氏垂珠体生卒开关（键沿用 chuizhu_show_death_year，不传则保持原值）；默认开，关时垂珠图/行传生年卒年都不显示
+	if body.ChuizhuShowDeathYear != nil {
+		v := "1"
+		if !*body.ChuizhuShowDeathYear {
+			v = "0"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('chuizhu_show_death_year', ?)`, v)
 	}
 	// 子女未填生母时按正配归组开关（不传则保持原值）；默认关，打开后老库也能按母亲分开连线
 	if body.MotherDefault != nil {

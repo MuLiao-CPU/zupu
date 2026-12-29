@@ -6,20 +6,22 @@
            工具列只留這一個入口，綁定仍是原有的 v-model（xiuci / tanghao），預覽即時生效。 -->
       <el-button size="small" class="no-print" @click="customOpen = true">✏️ 自定義</el-button>
 
-            <span class="hint">世系圖</span>
-      <el-switch v-model="showWushi" size="small" class="no-print" />
-      <span class="hint">目錄排序</span>
-      <el-switch v-model="tocEditing" size="small" class="no-print" />
-      <span class="hint">配偶名稱</span>
-      <el-switch v-model="spouseShowName" size="small" class="no-print" @change="onSpouseShowNameChange" />
-      <span class="hint">無母歸正配</span>
-      <el-switch v-model="motherDefault" size="small" class="no-print" @change="onMotherDefaultChange" />
-      <span class="hint">裝訂</span>
-      <el-switch v-model="bind" size="small" />
-      <span class="hint">邊距</span>
+            <span class="toolbar-group"><span class="hint">世系圖</span>
+      <el-switch v-model="showWushi" size="small" class="no-print" /></span>
+      <span class="toolbar-group"><span class="hint">目錄排序</span>
+      <el-switch v-model="tocEditing" size="small" class="no-print" /></span>
+      <span class="toolbar-group"><span class="hint">配偶名稱</span>
+      <el-switch v-model="spouseShowName" size="small" class="no-print" @change="onSpouseShowNameChange" /></span>
+      <span class="toolbar-group"><span class="hint">生卒</span>
+      <el-switch v-model="showBirthDeath" size="small" class="no-print" @change="onShowBirthDeathChange" /></span>
+      <span class="toolbar-group"><span class="hint">無母歸正配</span>
+      <el-switch v-model="motherDefault" size="small" class="no-print" @change="onMotherDefaultChange" /></span>
+      <span class="toolbar-group"><span class="hint">裝訂</span>
+      <el-switch v-model="bind" size="small" /></span>
+      <span class="toolbar-group"><span class="hint">邊距</span>
       <el-input-number v-model="printMargin" :min="0" :max="60" :step="1" size="small" controls-position="right"
                        style="width: 120px" />
-      <span class="hint">mm（0 = 滿版）</span>
+      <span class="hint">mm（0 = 滿版）</span></span>
       <span class="hint">縮放</span>
       <el-button size="small" @click="zoomOut">－</el-button>
       <el-button size="small" @click="zoomReset" :title="explicitManual ? '點擊回到自動適合寬度（自動值不超過記住的 ' + rememberedPct + '%）' : '目前為自動適合寬度（記住上限 ' + rememberedPct + '%）'">{{ zoomLabel }}</el-button>
@@ -674,6 +676,7 @@ import FiveFuChart from '../components/book/FiveFuChart.vue'
 
 // 迁居失联标注：生/殁/葬 缺啥补啥 + 失考，再缀子嗣失考
 function lostTxt(m, showKnown = true) {
+  // 生卒开关关时失联标注也不写生/殁年与生殁失考（omitBirth+omitDeath）
   return lostContactText(
     {
       birth: m.birth_str || '',
@@ -681,7 +684,9 @@ function lostTxt(m, showKnown = true) {
       burial: String(m.burial || '').replace(/^葬/, '')
     },
     !!(m.sons && m.sons.length),
-    showKnown
+    showKnown,
+    !showBirthDeath.value,
+    !showBirthDeath.value
   )
 }
 
@@ -809,6 +814,8 @@ const tocEditing = ref(false)  // 目錄排序模式（此模式下點條目不�
 // 譜書「配偶名稱」開關（伺服器設定，預設關）：關 = 傳統「王氏」；開 = 配偶本人姓名「王秀兰」。
 // 只影響譜書渲染（垂珠體圖上配偶列 / 行傳配偶列 / 世系圖配偶列），不影響成員管理與世系圖頁。
 const spouseShowName = ref(false)
+const showBirthDeath = ref(true) // 垂珠「生卒」开关（服务器设置键沿用 chuizhu_show_death_year，默认开；关 = 图/行传/配偶格生年卒年都不显示）
+const compoundSurnames = ref([])
 // 無母歸正配（伺服器設定，預設關）：子女沒填生母時，單配偶自動歸她 / 多配偶歸正配。只影響連線分組。
 const motherDefault = ref(false)
 const dragUnit = ref('')
@@ -1181,7 +1188,8 @@ function spouseBookText(m) {
 function fields(m) {
   const raw = []
   if (m.zihao) raw.push(m.zihao)
-  if (m.birth_death_short || m.birth_death) raw.push(m.birth_death_short || m.birth_death)
+  const bdShort = showBirthDeath.value ? (m.birth_death_short || m.birth_death) : ''
+  if (bdShort) raw.push(bdShort)
   const spText = spouseBookText(m)
   if (spText) raw.push(spText)
   if (m.burial) raw.push(m.burial)
@@ -1196,7 +1204,7 @@ function bioText(m) {
   if (m.zihao) a.push(m.zihao)
   // 遷居外地失聯：生殁葬「缺啥補啥 + 失考」（確知項不重複列）；其餘照常
   if (m.lost_contact) a.push(lostTxt(m))
-  else if (m.birth_death) a.push(m.birth_death)
+  else if (showBirthDeath.value && m.birth_death) a.push(m.birth_death)
   if (m.burial) a.push(m.burial)
   // 出繼/入繼/養子（嗣父、養父）
   if (m.adopt) a.push(m.adopt)
@@ -1218,7 +1226,7 @@ function childText(m) {
 // 行傳配偶格正文：生卒。生平
 function spouseText(s) {
   const a = []
-  if (s.birth_death) a.push(s.birth_death)
+  if (showBirthDeath.value && s.birth_death) a.push(s.birth_death)
   if (s.bio) a.push(s.bio)
   return a.join('。')
 }
@@ -2111,6 +2119,8 @@ async function loadAll() {
     xiuci.value = (b.data && b.data.xiuci) || '重修'   // 修次（服务器设置，默认「重修」）
     // 譜書配偶顯示名稱（服务器设置，默认关；旧库没有该键 → false，行为不变）
     spouseShowName.value = !!(b.data && b.data.spouse_show_name)
+    showBirthDeath.value = !(b.data && b.data.chuizhu_show_death_year === false)
+    compoundSurnames.value = (b.data && b.data.compound_surnames) || []
     motherDefault.value = !!(b.data && b.data.mother_default)
     // 內封面標題（服务器设置）：空串 = 用預設 coverTitle（舊版沒有這個鍵 → 也是空串，行為不變）
     innerCoverTitle.value = (b.data && b.data.inner_cover_title) || ''
@@ -2412,6 +2422,18 @@ async function onSpouseShowNameChange(v) {
   await rebuildAfterReorder()
 }
 
+// 垂珠「生卒」开关：切换 → 存服务器（键沿用 chuizhu_show_death_year）+ 立即重排（图简式/行传/配偶格/失联标注同口径，打印/PDF 随之）
+async function onShowBirthDeathChange(v) {
+  const on = !!v
+  try {
+    await api.put('/settings/family-surname', { chuizhu_show_death_year: on })
+    ElMessage.success(on ? '垂珠已显示生卒' : '垂珠已隐藏生卒（生年卒年都不显示）')
+  } catch (e) {
+    ElMessage.error('生卒开关设定保存失败：' + (e?.response?.data?.error || e?.message || e))
+  }
+  await rebuildAfterReorder()
+}
+
 // 無母歸正配：切換 → 存伺服器（全域設定，其他世系視圖刷新後同樣生效）；世系圖子組件靠 prop 即時重排。
 async function onMotherDefaultChange(v) {
   const on = !!v
@@ -2510,6 +2532,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .chuizhu { display: flex; flex-direction: column; height: 100%; }
 .toolbar { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+.toolbar-group { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; flex: none; } /* 标签与控件不换行分离 */
 .title { font-size: 20px; font-family: "Songti SC", "SimSun", "STSong", serif; color: #3a2a18; }
 .hint { color: #8c5a3c; font-size: 12px; }
 /* 自定義彈窗內的小字說明（內封面標題/牌記的回落規則） */
