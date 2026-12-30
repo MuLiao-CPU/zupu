@@ -77,6 +77,14 @@ export function amapMarkerUrl(lng, lat, name) {
   return `https://uri.amap.com/marker?position=${lng},${lat}&name=${encodeURIComponent(name || '')}`
 }
 
+// burialMapUrl 葬地详情页「📍 地图定位」：高德网页地图打点（坐标固定 6 位小数，够用且链接稳定）
+// 成员/配偶的 burial_lng / burial_lat 用它生成外部地图链接；无坐标返回 ''
+export function burialMapUrl(lng, lat, name) {
+  if (!hasCoord(lng, lat)) return ''
+  const f = (v) => String(Math.round(Number(v) * 1e6) / 1e6)
+  return `https://uri.amap.com/marker?position=${f(lng)},${f(lat)}&name=${encodeURIComponent(name || '')}`
+}
+
 // amapNavUrl 「祭扫导航」：以该坐标为终点、驾车路线
 // 格式：https://uri.amap.com/navigation?to=lng,lat,name&mode=car
 export function amapNavUrl(lng, lat, name) {

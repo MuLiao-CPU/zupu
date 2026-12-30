@@ -1,7 +1,7 @@
 <template>
   <div class="quick-root" @click.stop @pointerdown.stop @wheel.stop @dblclick.stop>
     <!-- 方位快捷添加：屏幕坐标叠加层（不随 SVG 缩放变形；拖动/缩放时跟随选中节点） -->
-    <div v-if="active && anchor && btnPos" class="quick-layer">
+    <div v-if="active && liveAnchor && btnPos" class="quick-layer">
       <button type="button" class="quick-btn quick-btn-up" :style="{ left: btnPos.up.x + 'px', top: btnPos.up.y + 'px' }"
         title="添加父亲（设为本人的生父）" aria-label="添加父亲"
         @pointerdown.stop @click.stop="startQuickAdd('father')">＋父亲</button>
@@ -72,6 +72,9 @@ const props = defineProps({
   settings: { type: Object, default: () => ({}) },
   // 选中节点在画布可视区内的屏幕几何：{ card:{x,y,w,h}, unitLeft, unitRight, sideY, bounds:{w,h} }
   anchor: { type: Object, default: null },
+  // 可选：由父视图提供一个「实时读取」的 getter（在子组件 computed 里调用），
+  // 这样拖动/缩放时只重渲染叠加层，不触发父视图整棵 SVG 重渲染（大库 pan/zoom 优化）。
+  anchorGetter: { type: Function, default: null },
   // 各视图原有的「查看资料」入口（宝塔/垂吊/垂丝=资料卡；世代分层/纯文字=详情页）
   openProfile: { type: Function, default: null },
   // 保存后刷新当前视图成员（保留缩放/平移），返回 Promise
@@ -93,7 +96,8 @@ const {
   editSelected, startQuickAdd, onMemberSaved, onEditDialogClosed, onQuickSpouseSaved
 } = quick
 
-const btnPos = computed(() => quickButtonPositions(props.anchor))
+const liveAnchor = computed(() => (props.anchorGetter ? props.anchorGetter() : props.anchor))
+const btnPos = computed(() => quickButtonPositions(liveAnchor.value))
 
 onMounted(async () => {
   try {

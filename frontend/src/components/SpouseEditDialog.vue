@@ -105,6 +105,14 @@
       <el-row :gutter="12" v-if="canViewDNA()">
         <el-col :span="24"><el-form-item label="线粒体"><el-input v-model="spouseForm.dna_mito" placeholder="线粒体DNA编码" /></el-form-item></el-col>
       </el-row>
+      <el-form-item label="葬地">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;width:100%">
+          <el-input v-model="spouseForm.burial_place" style="flex:1;min-width:160px" />
+          <el-button size="small" @click="openBurialMap">📍 地图打点</el-button>
+          <el-button v-if="burialHasCoord" size="small" text type="warning" @click="clearBurialCoord">清除坐标</el-button>
+          <span v-if="burialHasCoord" style="font-size:12px;color:#8c5a3c;font-family:ui-monospace,Menlo,Consolas,monospace">{{ fmtCoord(spouseForm.burial_lng, spouseForm.burial_lat) }}</span>
+        </div>
+      </el-form-item>
       <el-form-item label="备注"><el-input v-model="spouseForm.remark" placeholder="例如：婚配经过、续弦年份等备注" /></el-form-item>
     </el-form>
     <template #footer>
@@ -112,6 +120,16 @@
       <el-button type="primary" :loading="spouseSaving" @click="saveSpouse">保存</el-button>
     </template>
   </el-dialog>
+
+  <!-- 葬地地图打点：只取当前配偶表单的 burial_place / burial_lng / burial_lat（不回落成员墓址） -->
+  <MapPicker
+    v-model:visible="burialMapVisible"
+    :lng="spouseForm.burial_lng || 0"
+    :lat="spouseForm.burial_lat || 0"
+    :place="spouseForm.burial_place || ''"
+    title="📍 葬地地图打点"
+    @confirm="onBurialPicked"
+  />
 </template>
 
 <script setup>
@@ -125,6 +143,8 @@ import { canViewDNA } from '../utils/auth'
 import { aiValidateSave, confirmSaveProblems, buildSpouseText, localSpouseProblems, mergeProblems } from '../utils/aiCheck'
 import { MARITAL_OPTIONS, parseSpouseSortOrder, spouseOrderRange } from '../utils/spouseStatus'
 import { SON_IN_LAW_OPTIONS, normalizeSonInLawType } from '../utils/sonInLaw'
+import { hasCoord, fmtCoord } from '../utils/geo'
+import MapPicker from './MapPicker.vue'
 
 const HOURS = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥']
 
@@ -144,6 +164,27 @@ const spouseForm = reactive({})
 const spouseSaving = ref(false)
 const spouseInitBirthDate = ref('')
 const spouseInitDeathDate = ref('')
+
+// 葬地地图打点：只作用于当前配偶表单；墓址为空先拦住，不拿成员或别的配偶的记录顶替
+const burialMapVisible = ref(false)
+const burialHasCoord = computed(() => hasCoord(spouseForm.burial_lng, spouseForm.burial_lat))
+function openBurialMap() {
+  if (!String(spouseForm.burial_place || '').trim()) {
+    ElMessage.warning('请先填写葬地')
+    return
+  }
+  burialMapVisible.value = true
+}
+function onBurialPicked(p) {
+  spouseForm.burial_lng = Number(p.lng) || 0
+  spouseForm.burial_lat = Number(p.lat) || 0
+  ElMessage.success(`已选点：${fmtCoord(spouseForm.burial_lng, spouseForm.burial_lat)}`)
+}
+function clearBurialCoord() {
+  spouseForm.burial_lng = 0
+  spouseForm.burial_lat = 0
+  ElMessage.success('已清除葬地坐标（保存后生效）')
+}
 
 // 「另一位」正配：新增时=已有任何正配；编辑时=除本人外还有正配（只提示，不改任何已有数据）
 const hasOtherOriginalSpouse = computed(() => props.spouses.some(s => s.type === '正配' && Number(s.id) !== Number(spouseForm.id || 0)))
@@ -181,6 +222,10 @@ function openSpouseDialog(s = null) {
     copy.death_date = lunarD || copy.death_date || copy.death_gregorian || ''
     spouseInitBirthDate.value = copy.birth_date
     spouseInitDeathDate.value = copy.death_date
+    // 葬地坐标：只取当前配偶自己的字段；老数据没有时归零（0=未打点）
+    copy.burial_place = copy.burial_place || ''
+    copy.burial_lng = Number(copy.burial_lng) || 0
+    copy.burial_lat = Number(copy.burial_lat) || 0
     Object.assign(spouseForm, copy)
   } else {
     // 默认名分按已有配偶推：没有配偶 → 正配；已有配偶（尤其已有正配）→ 继配。
@@ -195,6 +240,7 @@ function openSpouseDialog(s = null) {
       death_calendar: 'solar', death_date: '', death_hour: '',
       birth_gregorian: '', death_gregorian: '',
       occupation: '', education: '', remark: '',
+      burial_place: '', burial_lng: 0, burial_lat: 0,
       phone: '', dna_haploid: '', dna_diploid: '', dna_mito: ''
     })
   }
@@ -232,6 +278,11 @@ async function saveSpouse() {
   }
   await spouseConvertDate()        // 出生换算
   await spouseDeathConvertDate()   // 卒年/卒期换算
+  // 葬地清空/坐标不成对 → 坐标一并归零（保存后接口 burial_lng=burial_lat=0，不留「有坐标无葬地」）
+  if (!String(spouseForm.burial_place || '').trim() || !hasCoord(spouseForm.burial_lng, spouseForm.burial_lat)) {
+    spouseForm.burial_lng = 0
+    spouseForm.burial_lat = 0
+  }
   const payload = { ...spouseForm }
   payload.name = (payload.surname || '') + (payload.given_name || '')
   payload.sort_order = order.value

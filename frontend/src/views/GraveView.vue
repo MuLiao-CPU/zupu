@@ -169,7 +169,7 @@
             >
               <el-option
                 v-for="m in memberOptions" :key="m.id"
-                :label="`${m.name}（第 ${m.generation} 世${m.branch ? ' · ' + m.branch : ''}）`" :value="m.id"
+                :label="memberLabel(m)" :value="m.id"
               />
             </el-select>
             <div class="hint">关联后详情页可显示成员姓名；不关联也能只填墓主姓名。</div>
@@ -257,6 +257,7 @@ import { hasCoord, fmtCoord, parseCoords, amapMarkerUrl, amapNavUrl } from '../u
 import ImageListInput from '../components/ImageListInput.vue'
 import LegacyCemeteryPanel from '../components/LegacyCemeteryPanel.vue'
 import { useIsMobile } from '../utils/useIsMobile'
+import { createMemberLabeler } from '../utils/memberLabel'
 import MapPicker from '../components/MapPicker.vue'
 
 const rows = ref([])
@@ -276,6 +277,7 @@ const editVisible = ref(false)
 const form = reactive(emptyForm())
 
 const memberOptions = ref([])
+const memberLabel = computed(() => createMemberLabeler(memberOptions.value))
 const memberLoading = ref(false)
 
 function emptyForm() {

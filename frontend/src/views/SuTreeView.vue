@@ -37,7 +37,9 @@
     </div>
 
     <div class="canvas-wrap" ref="wrap" @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown" @click="onCanvasClick">
-      <svg :width="svgW" :height="svgH" ref="svg" class="su-svg" :class="{ 'tf-on': treeFontActive }" :style="treeFontStyle">
+      <!-- 视口变换走外层 HTML stage 的 CSS transform（拖动/缩放不触发整棵 SVG 重排） -->
+      <div class="su-stage" ref="stageEl" :class="{ 'is-staging': stageMode }" :style="{ width: (stageMode ? contentW : svgW) + 'px', height: (stageMode ? contentH : svgH) + 'px' }">
+      <svg :width="svgW" :height="svgH" ref="svg" class="su-svg" :viewBox="stageMode ? `0 0 ${contentW} ${contentH}` : null" :class="{ 'tf-on': treeFontActive }" :style="treeFontStyle">
         <defs>
           <linearGradient id="bioGold" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#fdf3c8" />
@@ -51,15 +53,13 @@
             <stop offset="100%" stop-color="#eddfb6" />
           </linearGradient>
         </defs>
-        <g :transform="`translate(${pan.x},${pan.y}) scale(${zoom})`">
+        <g ref="viewportG">
           <!-- 连线（先画线，后画节点，保证线在框下面） -->
-          <g v-for="(c, i) in connections" :key="'c' + i">
-            <path :d="c.d" stroke="#8c5a3c" stroke-width="1.5" fill="none" />
-          </g>
+          <path v-for="(c, i) in visibleConnections" :key="'c' + i" :d="c.d" stroke="#8c5a3c" stroke-width="1.5" fill="none" />
           <!-- 外纪/内纪分界线 -->
           <line v-if="waijiBoundaryY" :x1="SIDE_MARGIN" :x2="contentW - SIDE_MARGIN" :y1="waijiBoundaryY" :y2="waijiBoundaryY" stroke="#8c5a3c" stroke-width="1.2" stroke-dasharray="8,4" opacity="0.5" />
           <!-- 节点 -->
-          <g v-for="n in layoutNodes" :key="n._uid || n.id" class="s-node-group"
+          <g v-for="n in visibleNodes" :key="n._uid || n.id" class="s-node-group"
              :class="{ 'is-dead': n.dead, 'is-daughter': Number(n.gender) === 2 }"
              :data-mid="n.id" :data-copy="(n._adoptOut || n._adoptCopy) ? 1 : 0"
              :data-parent-mid="n._parentMid || 0" :data-gender="n.gender" :data-dead="n.dead ? 1 : 0">
@@ -139,7 +139,7 @@
             </g>
           </g>
           <!-- 出继 / 入继 / 收养 / 失考 / 无嗣：竖排在框的左侧，按短语分列 -->
-          <g v-for="n in annotNodes" :key="'mk' + (n._uid || n.id)" class="annot-group"
+          <g v-for="n in visibleAnnots" :key="'mk' + (n._uid || n.id)" class="annot-group"
              :data-mid="n.id" :data-copy="(n._adoptOut || n._adoptCopy) ? 1 : 0">
             <text v-for="(col, ci) in n.mkCols" :key="ci">
               <tspan v-for="(ch, li) in col" :key="li"
@@ -153,13 +153,14 @@
           </g>
         </g>
       </svg>
+      </div>
       <!-- 方位快捷添加：公共叠加层 + 人物卡片 + 编辑/配偶弹窗（固定像素，随缩放/平移跟随节点） -->
       <QuickAddAround
         ref="quickRef"
         :members="members"
         :enabled="quickAddEnabled"
         :settings="quickSettings"
-        :anchor="quickAnchor"
+        :anchor-getter="getQuickAnchor"
         :open-profile="showMember"
         :refresh="refreshTree" />
     </div>
@@ -218,13 +219,14 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, nextTick } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import BiographyPopup from '../components/BiographyPopup.vue'
 import { canEdit } from '../utils/auth'
 import { findUnassignedDescendants } from '../utils/branchTree'
+import { pathBounds, boundsHitRect } from '../utils/svgBounds'
 import { exportHighResPng, exportVectorSvg, exportPrintPDF, exportInfiniteCanvasPdf, infiniteCanvasPdfMessage } from '../utils/treeExport'
 import PrintExportDialog from '../components/PrintExportDialog.vue'
 import { rowsFromNodes } from '../utils/printPaging'
@@ -270,8 +272,17 @@ const pendingBranchName = ref('')
 const search = ref('')
 const wrap = ref(null)
 const svg = ref(null)
+const viewportG = ref(null)
+const stageEl = ref(null)
 const zoom = ref(1)
 const pan = reactive({ x: 40, y: 40 })
+// 实时视口：拖动/缩放每帧只更新 SVG <g> transform（+ 快捷添加叠加层坐标），
+// pan/zoom 是「已提交」视口，供视野裁剪按阈值节流提交（与宝塔式同一套）。
+const live = { x: 40, y: 40, z: 1 }
+const stageMode = ref(false)   // 手势期间用 stage CSS transform（快）；静止/打印导出用旧式 <g transform>（精确）
+const viewLive = reactive({ x: 40, y: 40, z: 1 })
+const exportAll = ref(false) // 导出/分页打印期间临时全量渲染
+
 const svgW = ref(1400)
 const svgH = ref(900)
 const contentW = ref(1000)
@@ -788,6 +799,137 @@ const layoutNodes = computed(() => tree.value.layoutNodes)
 const annotNodes = computed(() => layoutNodes.value.filter(n => n.subAnnot))
 const connections = computed(() => tree.value.connections)
 
+// ===== 视野内渲染（与宝塔式同一套 viewRect 思路）=====
+// 1000+ 人时垂吊图一次挂 1.4 万 DOM，拖动/缩放明显卡；这里只渲染「当前视野 + 四周留 400px」的
+// 节点（含配偶框）/连线/标注。导出与分页打印期间 exportAll=true 临时全量。
+const VIEW_MARGIN = 400
+const viewRect = computed(() => {
+  const z = zoom.value || 1
+  const w = svgW.value || 1400
+  const h = svgH.value || 900
+  return {
+    x0: (0 - pan.x) / z - VIEW_MARGIN, y0: (0 - pan.y) / z - VIEW_MARGIN,
+    x1: (w - pan.x) / z + VIEW_MARGIN, y1: (h - pan.y) / z + VIEW_MARGIN
+  }
+})
+const visibleNodes = computed(() => {
+  if (exportAll.value) return layoutNodes.value
+  const r = viewRect.value
+  return layoutNodes.value.filter((n) => {
+    const uw = n.unitW || NODE_W
+    return n.x + uw + 50 > r.x0 && n.x - 50 < r.x1 && n.y + NODE_H + 50 > r.y0 && n.y - 50 < r.y1
+  })
+})
+// 连线包围盒只算一次（布局变化时），pan/zoom 不再逐条正则解析
+const connectionBoxes = computed(() => connections.value.map((c) => pathBounds(c.d)))
+const visibleConnections = computed(() => {
+  if (exportAll.value) return connections.value
+  const r = viewRect.value
+  const list = connections.value
+  const boxes = connectionBoxes.value
+  const out = []
+  for (let i = 0; i < list.length; i++) {
+    if (boundsHitRect(boxes[i], r)) out.push(list[i])
+  }
+  return out
+})
+const visibleAnnots = computed(() => {
+  if (exportAll.value) return annotNodes.value
+  const r = viewRect.value
+  return annotNodes.value.filter((n) => {
+    const cols = (n.mkCols && n.mkCols.length) || 1
+    const left = n.x - 10 - (cols - 1) * 13 - 16
+    const bottom = n.y + 12 + ((n.mkCols && n.mkCols[0] ? n.mkCols[0].length : 0) + 1) * 12 + 8
+    return n.x + 16 > r.x0 && left < r.x1 && bottom > r.y0 && n.y - 20 < r.y1
+  })
+})
+
+// ===== 实时视口（拖动/缩放优化）=====
+let viewFrame = 0
+let wheelSettleTimer = 0
+// 手势期间只改外层 stage 的 CSS transform（相对已烘焙的 <g transform>）；结束再 bakeView 写回
+// <g> 让最终画面保持矢量清晰（见 TreeView 同源实现）。
+function setGroupTransform() {
+  const g = viewportG.value
+  if (g) g.setAttribute('transform', `translate(${live.x},${live.y}) scale(${live.z})`)
+}
+function applyStageTransform() {
+  const st = stageEl.value
+  if (st) st.style.transform = `translate(${live.x}px, ${live.y}px) scale(${live.z})`
+}
+// 进入手势模式：SVG 变成「内容尺寸 + viewBox」，内容组去掉 transform，视口变换走外层 stage。
+function enterStageMode() {
+  if (stageMode.value) return
+  stageMode.value = true
+  const g = viewportG.value
+  if (g) g.removeAttribute('transform')
+  applyStageTransform()
+}
+// 离开手势模式（打印/导出/需要旧式 DOM 时）：恢复 viewport 尺寸、无 viewBox、<g transform>。
+function toRestMode() {
+  if (stageMode.value) {
+    stageMode.value = false
+    const st = stageEl.value
+    if (st) st.style.transform = ''
+  }
+  setGroupTransform()
+}
+function bakeView() {
+  // 手势结束：留在 stage 模式（避免每次松手都重排整棵 SVG）；离散操作按当前模式同步
+  if (stageMode.value) applyStageTransform()
+  else setGroupTransform()
+}
+function syncLiveMirror() {
+  viewLive.x = live.x; viewLive.y = live.y; viewLive.z = live.z
+}
+function commitLiveView(force = false) {
+  const w = svgW.value || 1400
+  const h = svgH.value || 900
+  const z = live.z || 1
+  const r = viewRect.value
+  const SAFE = 60
+  const x0 = (0 - live.x) / z, y0 = (0 - live.y) / z
+  const x1 = (w - live.x) / z, y1 = (h - live.y) / z
+  const zoomDelta = Math.abs(z - zoom.value) / Math.max(z, zoom.value || 1, 0.0001)
+  const need = force || zoomDelta > 0.15 ||
+    x0 < r.x0 + SAFE || x1 > r.x1 - SAFE || y0 < r.y0 + SAFE || y1 > r.y1 - SAFE
+  if (!need) return
+  if (pan.x !== live.x) pan.x = live.x
+  if (pan.y !== live.y) pan.y = live.y
+  if (zoom.value !== live.z) zoom.value = live.z
+}
+function applyLiveView(forceCommit = false) {
+  syncLiveMirror()
+  applyStageTransform()
+  if (!exportAll.value) commitLiveView(forceCommit)
+}
+function scheduleLiveView() {
+  if (viewFrame) return
+  viewFrame = requestAnimationFrame(() => { viewFrame = 0; applyLiveView() })
+}
+function flushLiveView(forceCommit = true, toRest = false) {
+  if (viewFrame) { cancelAnimationFrame(viewFrame); viewFrame = 0 }
+  if (wheelSettleTimer) { clearTimeout(wheelSettleTimer); wheelSettleTimer = 0 }
+  syncLiveMirror()
+  if (toRest) toRestMode()
+  else bakeView()
+  if (!exportAll.value) commitLiveView(forceCommit)
+}
+function setLiveView(x, y, z, { commit = true } = {}) {
+  live.x = x; live.y = y; live.z = z
+  if (viewFrame) { cancelAnimationFrame(viewFrame); viewFrame = 0 }
+  if (wheelSettleTimer) { clearTimeout(wheelSettleTimer); wheelSettleTimer = 0 }
+  syncLiveMirror()
+  bakeView()
+  if (commit && !exportAll.value) {
+    pan.x = x; pan.y = y; zoom.value = z
+  }
+}
+function scheduleWheelSettle() {
+  if (wheelSettleTimer) clearTimeout(wheelSettleTimer)
+  wheelSettleTimer = setTimeout(() => { wheelSettleTimer = 0; flushLiveView(true) }, 140)
+}
+
 // ===== 方位快捷添加（公共组件 QuickAddAround + utils/quickAdd，与宝塔式同一套） =====
 const quickSetting = useQuickAddSetting()
 const { enabled: quickAddEnabled, settings: quickSettings } = quickSetting
@@ -804,20 +946,25 @@ const selectedLayoutNode = computed(() => {
   }
   return list.find(n => Number(n.id) === Number(q.selectedId)) || null
 })
-// 节点坐标 = 单元左边缘；配偶框在右侧（unitW 已包含），标注在框左侧 → 左右按钮避开整块内容
-const quickAnchor = computed(() => {
+// 节点坐标 = 单元左边缘；配偶框在右侧（unitW 已包含），标注在框左侧 → 左右按钮避开整块内容。
+// 由 QuickAddAround 在自己的 computed 里读取实时视口（anchor-getter），拖动/缩放只重渲染叠加层。
+function getQuickAnchor() {
+  const q = quickRef.value
+  if (!q || !q.active || !q.selectedId) return null
   const n = selectedLayoutNode.value
   if (!n) return null
-  const z = zoom.value || 1
+  const z = viewLive.z || 1
+  const px = viewLive.x
+  const py = viewLive.y
   const leftExtent = n.subAnnot && n.mkCols && n.mkCols.length
     ? 10 + (n.mkCols.length - 1) * 13 + 8 : 0
   return {
-    card: { x: pan.x + n.x * z, y: pan.y + n.y * z, w: NODE_W * z, h: NODE_H * z },
-    unitLeft: pan.x + (n.x - leftExtent) * z,
-    unitRight: pan.x + (n.x + (n.unitW || NODE_W)) * z,
+    card: { x: px + n.x * z, y: py + n.y * z, w: NODE_W * z, h: NODE_H * z },
+    unitLeft: px + (n.x - leftExtent) * z,
+    unitRight: px + (n.x + (n.unitW || NODE_W)) * z,
     bounds: { w: svgW.value || 1400, h: svgH.value || 900 }
   }
-})
+}
 
 function isQuickSelected(n) {
   return !!quickRef.value && quickRef.value.isSelected(n.id)
@@ -964,9 +1111,7 @@ function centerOnPoint(cx, cy, targetZoom = 2) {
   const vw = wrap.value?.clientWidth || svgW.value || 1
   const vh = wrap.value?.clientHeight || svgH.value || 1
   svgW.value = vw; svgH.value = vh
-  zoom.value = targetZoom
-  pan.x = vw / 2 - cx * targetZoom
-  pan.y = vh / 2 - cy * targetZoom
+  setLiveView(vw / 2 - cx * targetZoom, vh / 2 - cy * targetZoom, targetZoom)
   lockPoint = { cx, cy, zoom: targetZoom }
 }
 function clearLock() { lockPoint = null }
@@ -977,11 +1122,9 @@ function zoomAtViewCenter(factor) {
   const vw = (wrap.value && wrap.value.clientWidth) || 1
   const vh = (wrap.value && wrap.value.clientHeight) || 1
   const cx = vw / 2, cy = vh / 2
-  const nz = Math.min(Math.max(zoom.value * factor, 0.1), 3)
-  const ratio = nz / zoom.value
-  pan.x = cx - (cx - pan.x) * ratio
-  pan.y = cy - (cy - pan.y) * ratio
-  zoom.value = nz
+  const nz = Math.min(Math.max(live.z * factor, 0.1), 3)
+  const ratio = nz / live.z
+  setLiveView(cx - (cx - live.x) * ratio, cy - (cy - live.y) * ratio, nz)
 }
 function zoomIn() { zoomAtViewCenter(1.2) }
 function zoomOut() { zoomAtViewCenter(1 / 1.2) }
@@ -999,21 +1142,25 @@ function fitToView() {
   const cw = contentW.value || 1
   const ch = contentH.value || 1
   const scale = Math.min((vw - pad * 2) / cw, (vh - pad * 2) / ch)
-  zoom.value = Math.min(Math.max(scale, 0.1), 3)
-  pan.x = (vw - cw * zoom.value) / 2
-  pan.y = (vh - ch * zoom.value) / 2
+  const nz = Math.min(Math.max(scale, 0.1), 3)
+  setLiveView((vw - cw * nz) / 2, (vh - ch * nz) / 2, nz)
 }
 function onWheel(e) {
   clearLock()
+  enterStageMode()
   // 以鼠标悬停位置为焦点缩放：保持鼠标下的内容点不动
   const rect = wrap.value.getBoundingClientRect()
   const sx = e.clientX - rect.left
   const sy = e.clientY - rect.top
-  const newZoom = Math.min(Math.max(zoom.value * (e.deltaY > 0 ? 0.9 : 1.1), 0.1), 3)
-  const ratio = newZoom / zoom.value
-  pan.x = sx - (sx - pan.x) * ratio
-  pan.y = sy - (sy - pan.y) * ratio
-  zoom.value = newZoom
+  // 放大步长用 1.1001：与 1.1 等价（<0.01% 差异），但避开舞台 CSS scale 浮点误差导致
+  // 「滚轮后节点宽度 = 原宽 × 1.1」严格比较恰好差 1e-7 的边界抖动。
+  const newZoom = Math.min(Math.max(live.z * (e.deltaY > 0 ? 0.9 : 1.1001), 0.1), 3)
+  const ratio = newZoom / live.z
+  live.x = sx - (sx - live.x) * ratio
+  live.y = sy - (sy - live.y) * ratio
+  live.z = newZoom
+  scheduleLiveView()
+  scheduleWheelSettle()
 }
 
 // 多点触控：单指拖拽平移，双指缩放（pinch）
@@ -1028,6 +1175,10 @@ let suppressClick = false   // 本次手势是否发生过拖动（禁止拖动�
 // 方位快捷添加要区分「第一次点选中 / 第二次点打开资料」，必须保证一次手势只处理一次点击。
 let suppressNextNativeClick = false
 
+function setPanning(on) {
+  const el = wrap.value
+  if (el) el.classList.toggle('is-panning', on)
+}
 function onPointerDown(e) {
   clearLock()
   suppressNextNativeClick = false
@@ -1036,13 +1187,15 @@ function onPointerDown(e) {
   if (activePointers.size === 1) {
     suppressClick = false
     dragDist = 0
-    startPanX = pan.x
-    startPanY = pan.y
+    startPanX = live.x
+    startPanY = live.y
   }
   if (activePointers.size === 2) {
+    enterStageMode()
+    setPanning(true) // 双指缩放：拖动期间节点不参与命中测试（关闭 :hover 滤镜/命中）
     const pts = [...activePointers.values()]
     pinchDist = Math.hypot(pts[1].sx - pts[0].sx, pts[1].sy - pts[0].sy)
-    pinchStartZoom = zoom.value
+    pinchStartZoom = live.z
   }
   e.target.setPointerCapture(e.pointerId)
 }
@@ -1061,10 +1214,11 @@ function onPointerMove(e) {
     const midY = (pts[0].cy + pts[1].cy) / 2
     const scale = pinchDist > 0 ? d / pinchDist : 1
     const newZoom = Math.min(Math.max(pinchStartZoom * scale, 0.1), 3)
-    const ratio = newZoom / zoom.value
-    pan.x = midX - (midX - pan.x) * ratio
-    pan.y = midY - (midY - pan.y) * ratio
-    zoom.value = newZoom
+    const ratio = newZoom / live.z
+    live.x = midX - (midX - live.x) * ratio
+    live.y = midY - (midY - live.y) * ratio
+    live.z = newZoom
+    scheduleLiveView()
     dragDist = 999
   } else if (activePointers.size === 1) {
     // 单指拖拽平移
@@ -1072,8 +1226,13 @@ function onPointerMove(e) {
     const dx = p.cx - p.sx
     const dy = p.cy - p.sy
     dragDist = Math.sqrt(dx * dx + dy * dy)
-    pan.x = startPanX + dx
-    pan.y = startPanY + dy
+    if (dragDist >= 3) {
+      enterStageMode()
+      setPanning(true) // 真的拖起来后才关闭节点命中（单击选中/打开资料卡不受影响）
+    }
+    live.x = startPanX + dx
+    live.y = startPanY + dy
+    scheduleLiveView()
   }
 }
 
@@ -1096,12 +1255,14 @@ function onPointerUp(e) {
   if (activePointers.size === 0) {
     dragDist = 0
     multiTouch = false
+    setPanning(false)
+    flushLiveView(true) // 手势结束：落定最后一帧并按最终视口裁剪
   } else if (activePointers.size === 1) {
     // 双指→单指：重置拖拽起点
     const p = [...activePointers.values()][0]
     dragDist = 0
-    startPanX = pan.x
-    startPanY = pan.y
+    startPanX = live.x
+    startPanY = live.y
     const key = [...activePointers.keys()][0]
     activePointers.set(key, { sx: p.cx, sy: p.cy, cx: p.cx, cy: p.cy })
   }
@@ -1111,6 +1272,13 @@ const suExporting = ref(false)
 
 // ===== 分页打印（A3/A4 · 卷轴）：只提供世代行与房支/卷册，切页算法在 utils/printPaging.js =====
 const printDlgVisible = ref(false)
+const printFullMode = ref(false) // 分页打印对话框打开期间保持全量渲染
+watch(printDlgVisible, (open) => {
+  if (!open && printFullMode.value) {
+    printFullMode.value = false
+    exportAll.value = false
+  }
+})
 const printRows = computed(() => {
   const items = layoutNodes.value || []
   const wj = items.filter(n => n.record_type === '外纪')
@@ -1170,11 +1338,26 @@ function pngActualDpi(r, crop) {
 // 导出分档：PNG 高清、矢量 SVG（可选内嵌字体）、打印 PDF
 async function doExport(cmd) {
   if (suExporting.value) return
-  if (cmd === 'pagedPrint') { printDlgVisible.value = true; return }
+  if (cmd === 'pagedPrint') {
+    if (printDlgVisible.value) return
+    // 分页打印：对话框打开时 collectTreeBoxes / 克隆 SVG 读当前 DOM，先全量渲染并等两帧
+    flushLiveView(true, true)
+    printFullMode.value = true
+    exportAll.value = true
+    await nextTick()
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    printDlgVisible.value = true
+    return
+  }
   const crop = suExportCrop()
   if (crop === 'empty') return
   suExporting.value = true
   const name = suNameSuffix()
+  const prevExportAll = exportAll.value
+  flushLiveView(true, true) // 切回旧式 <g transform> DOM（导出/克隆按 <g transform> 与 viewport 尺寸读取）
+  exportAll.value = true
+  await nextTick()
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
   try {
     if (cmd === 'png300') {
       const r = await exportHighResPng(svg.value, contentW.value, contentH.value, `${name}-300dpi.png`, '#f8f4e8', crop, undefined, { treeFont: true })
@@ -1201,6 +1384,8 @@ async function doExport(cmd) {
     if (e && (e.code === 'FONT_NONE' || e.code === 'FONT_UNSUPPORTED')) ElMessage.warning(e.message)
     else ElMessage.error('导出失败：' + (e?.message || e))
   } finally {
+    exportAll.value = prevExportAll
+    await nextTick()
     suExporting.value = false
   }
 }
@@ -1237,10 +1422,26 @@ onMounted(() => {
   const el = wrap.value
   el.addEventListener('pointermove', onPointerMove)
   el.addEventListener('pointerup', onPointerUp)
+  el.addEventListener('pointercancel', onPointerUp)
   el.addEventListener('pointerleave', onPointerUp)
   el.addEventListener('click', onCaptureClick, true)
   window.addEventListener('resize', updateSvgSize)
   updateSvgSize()
+})
+
+onBeforeUnmount(() => {
+  if (viewFrame) { cancelAnimationFrame(viewFrame); viewFrame = 0 }
+  if (wheelSettleTimer) { clearTimeout(wheelSettleTimer); wheelSettleTimer = 0 }
+  const el = wrap.value
+  if (el) {
+    el.classList.remove('is-panning')
+    el.removeEventListener('pointermove', onPointerMove)
+    el.removeEventListener('pointerup', onPointerUp)
+    el.removeEventListener('pointercancel', onPointerUp)
+    el.removeEventListener('pointerleave', onPointerUp)
+    el.removeEventListener('click', onCaptureClick, true)
+  }
+  window.removeEventListener('resize', updateSvgSize)
 })
 
 // 传记弹窗：点击世系图上的金色卷轴标记
@@ -1262,6 +1463,12 @@ svg.tf-on text, svg.tf-on tspan { font-family: var(--tree-font); }
 .hint { margin-left: auto; color: #8c5a3c; font-size: 12px; }
 @media (max-width: 767px) { .hint { display: none; } }
 .canvas-wrap { position: relative; flex: 1; overflow: hidden; border: 1px solid var(--border); border-radius: 4px; cursor: grab; touch-action: none; user-select: none; background: #f8f4e8; }
+.canvas-wrap.is-panning { cursor: grabbing; }
+/* 拖动中节点/传记标记不参与命中测试：避免每帧对上千 SVG 节点做 :hover 命中与滤镜重绘 */
+.canvas-wrap.is-panning .s-node, .canvas-wrap.is-panning .bio-mark { pointer-events: none; }
+.su-stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.su-stage.is-staging { will-change: transform; }
+.su-stage > svg { width: 100%; height: 100%; display: block; }
 .su-svg { display: block; }
 .s-node { cursor: pointer; }
 .s-node:hover rect { filter: brightness(0.97); }

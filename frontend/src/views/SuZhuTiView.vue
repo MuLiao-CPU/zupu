@@ -31,7 +31,8 @@
     </div>
 
     <!-- 导出：先全量渲染（占位页打印会空白），带进度条，渲染完再打印 -->
-    <el-dialog v-model="exportOpen" title="正在准备导出" width="420px" :close-on-click-modal="false" :show-close="false">
+    <el-dialog v-model="exportOpen" title="正在准备导出" width="420px" class="no-print" modal-class="no-print"
+               append-to-body :close-on-click-modal="false" :show-close="false">
       <div style="padding: 6px 0">
         <el-progress :percentage="exportPct" :stroke-width="14" />
         <p style="margin-top: 12px; color: #666; font-size: 13px">
@@ -43,7 +44,7 @@
     <!-- 自定義（譜書文案）：從工具列收進來的輸入項。
          v-model 仍直接綁原變數 → 彈窗開著時下方書頁就即時跟著變；關閉時把改動存回伺服器設定。
          不參與打印：工具列整條被 @media print 隱藏，彈窗另帶 no-print + append-to-body。 -->
-    <el-dialog v-model="customOpen" title="✏️ 自定義" width="470px" class="no-print" append-to-body
+    <el-dialog v-model="customOpen" title="✏️ 自定義" width="470px" class="no-print" modal-class="no-print" append-to-body
                :close-on-click-modal="true" @close="saveCustom">
       <el-form label-width="100px" label-position="left" size="small">
         <el-form-item label="修次">

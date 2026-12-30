@@ -10,6 +10,7 @@
     :close-on-click-modal="false" append-to-body class="mp-dialog" :class="{ 'mp-dialog-mobile': isMobile }"
     @update:model-value="(v) => emit('update:visible', v)" @opened="onOpened" @closed="onClosed"
   >
+    <div v-if="place" class="mp-place" :title="place"><span class="mp-place-lbl">葬地</span><span class="mp-place-text">{{ place }}</span></div>
     <div class="mp-bar">
       <el-select v-model="source" size="small" class="mp-src" @change="applySource">
         <el-option v-for="s in ONLINE_SOURCES" :key="s.id" :label="s.label" :value="s.id" />
@@ -20,6 +21,14 @@
         <span v-else class="mp-none">在地图上单击选点</span>
       </span>
       <el-button size="small" text @click="clearPick">清除选点</el-button>
+    </div>
+    <!-- 手输经纬度：地图容器尺寸异常 / 底图加载失败时的保险丝 -->
+    <div class="mp-manual">
+      <span class="mp-manual-lbl">手输经纬度</span>
+      <el-input v-model="manualLng" size="small" class="mp-num" placeholder="经度 lng" @keyup.enter="locateManual" />
+      <el-input v-model="manualLat" size="small" class="mp-num" placeholder="纬度 lat" @keyup.enter="locateManual" />
+      <el-button size="small" type="primary" plain @click="locateManual">定位</el-button>
+      <span class="mp-manual-tip">经度 ±180 / 纬度 ±90，不得为 0；底图异常时也能直接录入</span>
     </div>
 
     <el-alert
@@ -57,6 +66,7 @@
 
 <script setup>
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import {
@@ -69,6 +79,8 @@ const props = defineProps({
   lng: { type: [Number, String], default: 0 },
   lat: { type: [Number, String], default: 0 },
   name: { type: String, default: '' },
+  // 葬地原文（成员/配偶打点时传当前表单的 burial_place，只显示当前记录自己的，不跨记录回填）
+  place: { type: String, default: '' },
   title: { type: String, default: '🗺️ 地图选点' }
 })
 const emit = defineEmits(['update:visible', 'confirm'])
@@ -82,6 +94,8 @@ const isMobile = useIsMobile()
 const mapEl = ref(null)
 const source = ref('amap')
 const picked = ref(null)     // { lng, lat }
+const manualLng = ref('')
+const manualLat = ref('')
 const tileOk = ref(false)
 const tileError = ref(false)
 const failReason = ref('')
@@ -94,6 +108,9 @@ let labelLayer = null
 let tileErrN = 0
 let tileOkN = 0
 let loadTimer = null
+let resizeObs = null
+let refreshTimers = []
+let lastMapSize = ''
 
 // 看门狗：8 秒内没有任何瓦片加载成功 → 明确提示（无网 / 被拦截 / 服务不可用），不白屏
 const LOAD_TIMEOUT_MS = 8000
@@ -147,11 +164,62 @@ function ensureMap() {
   })
   map.attributionControl.setPrefix('')
   map.on('click', (e) => setPoint(e.latlng.lng, e.latlng.lat, true))
+  // 容器尺寸变化（路由切换 / 展开面板 / 移动端可视高度变化）时反复刷新：
+  // Leaflet 在容器尺寸为 0 或刚展开时只会画一角瓦片，invalidateSize 后需要再触发一次瓦片加载。
+  if (typeof ResizeObserver !== 'undefined' && mapEl.value) {
+    resizeObs = new ResizeObserver(() => { onMapResize() })
+    resizeObs.observe(mapEl.value)
+  }
+}
+
+function clearRefreshTimers() {
+  for (const t of refreshTimers) clearTimeout(t)
+  refreshTimers = []
+}
+function onMapResize() {
+  const el = mapEl.value
+  if (!map || !el) return
+  const k = el.clientWidth + 'x' + el.clientHeight
+  if (k === lastMapSize) return
+  lastMapSize = k
+  refreshSize()
+}
+function refreshSize() {
+  const el = mapEl.value
+  if (!map || !el) return
+  if (el.clientWidth < 2 || el.clientHeight < 2) return
+  try {
+    map.invalidateSize({ pan: false, animate: false })
+    // 触发瓦片重新计算（临时切换一档 zoom 再恢复，不改中心与最终缩放）
+    const c = map.getCenter()
+    const z = map.getZoom()
+    map.setZoom(z < 18 ? z + 1 : z - 1, { animate: false })
+    map.setView(c, z, { animate: false })
+  } catch (e) { /* 忽略 */ }
+}
+// 打开对话框后多次刷新：布局/过渡动画结束前容器尺寸可能短暂为 0 或过小
+function scheduleRefresh() {
+  clearRefreshTimers()
+  lastMapSize = ''
+  for (const ms of [0, 120, 350, 800, 1500, 2400]) {
+    refreshTimers.push(setTimeout(() => { refreshSize() }, ms))
+  }
+}
+
+function syncManual(g) {
+  if (g) {
+    manualLng.value = String(g.lng)
+    manualLat.value = String(g.lat)
+  } else {
+    manualLng.value = ''
+    manualLat.value = ''
+  }
 }
 
 function setPoint(lng, lat, fromClick) {
   if (!validCoord(lng, lat)) return
   picked.value = { lng: Number(lng), lat: Number(lat) }
+  syncManual(picked.value)
   if (!map) return
   if (!marker) {
     marker = L.marker([lat, lng], { icon: pinIcon(), draggable: true, keyboard: false }).addTo(map)
@@ -168,7 +236,23 @@ function setPoint(lng, lat, fromClick) {
 
 function clearPick() {
   picked.value = null
+  syncManual(null)
   if (marker && map) { map.removeLayer(marker); marker = null }
+}
+
+// 手输经纬度定位（地图底图不可用 / 容器尺寸异常时的兜底录入）
+function locateManual() {
+  const slng = String(manualLng.value == null ? '' : manualLng.value).trim()
+  const slat = String(manualLat.value == null ? '' : manualLat.value).trim()
+  const lng = Number(slng)
+  const lat = Number(slat)
+  if (!slng || !slat || !validCoord(lng, lat)) {
+    ElMessage.warning('请输入合法的经度（-180~180）与纬度（-90~90），且不能为 0')
+    return
+  }
+  setPoint(lng, lat, false)
+  if (map) map.setView([lat, lng], Math.max(map.getZoom(), PICK_ZOOM))
+  ElMessage.success(`已定位：${lng}, ${lat}`)
 }
 
 function dropTiles() {
@@ -227,12 +311,15 @@ async function openWith() {
   await nextTick()
   ensureMap()
   if (!map) return
+  scheduleRefresh()
+  lastMapSize = ''
   map.invalidateSize()
   // 初始点：已有坐标 → 定位并落标记；否则默认视野（福建省）
   if (validCoord(props.lng, props.lat)) {
     setPoint(Number(props.lng), Number(props.lat), false)
   } else {
     picked.value = null
+    syncManual(null)
     if (marker) { map.removeLayer(marker); marker = null }
     map.setView(DEFAULT_CENTER, DEFAULT_ZOOM)
   }
@@ -247,6 +334,7 @@ async function openWith() {
     const configured = cfg.value.source || 'amap'
     source.value = (configured === 'amap' || configured === 'amap_sat') ? configured : 'amap'
     applySource()
+    scheduleRefresh()
   }
 }
 
@@ -256,6 +344,7 @@ function onClosed() {
   // 对话框内容常驻（未用 destroy-on-close），地图与容器一直在 DOM 里；
   // 关闭时只停看门狗、保留瓦片（下次打开更快）
   disarmWatchdog()
+  clearRefreshTimers()
 }
 
 function confirm() {
@@ -271,11 +360,21 @@ watch(() => props.visible, (v) => { if (v) openWith() })
 
 onUnmounted(() => {
   disarmWatchdog()
+  clearRefreshTimers()
+  if (resizeObs) { resizeObs.disconnect(); resizeObs = null }
   if (map) { map.remove(); map = null }
 })
 </script>
 
 <style scoped>
+.mp-place {
+  display: flex; gap: 8px; align-items: baseline;
+  margin-bottom: 8px; padding: 6px 10px; border-radius: 6px;
+  background: #f7f3ec; border: 1px solid var(--border);
+  font-size: 13px; color: #5a4a3a;
+}
+.mp-place-lbl { flex: none; color: #8c5a3c; font-weight: 600; }
+.mp-place-text { word-break: break-all; }
 .mp-bar {
   display: flex;
   align-items: center;
@@ -286,6 +385,10 @@ onUnmounted(() => {
 .mp-src { width: 280px; }
 .mp-coord { font-size: 13px; color: #5a4a3a; }
 .mp-coord b { color: #8c5a3c; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.mp-manual { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; flex-wrap: wrap; }
+.mp-manual-lbl { font-size: 13px; color: #5a4a3a; }
+.mp-num { width: 130px; }
+.mp-manual-tip { font-size: 12px; color: #9a8a74; }
 .mp-none { color: #9a8a74; }
 .mp-alert { margin-bottom: 8px; }
 .mp-alert-row { margin-top: 6px; display: flex; gap: 8px; }
@@ -317,6 +420,10 @@ onUnmounted(() => {
   .mp-bar { gap: 8px; }
   .mp-src { width: 100%; }
   .mp-coord { font-size: 14px; width: 100%; }
+  .mp-manual { gap: 6px; }
+  .mp-manual-lbl { width: 100%; }
+  .mp-num { width: calc(50% - 4px); }
+  .mp-manual-tip { width: 100%; }
   .mp-map { height: 52vh; min-height: 260px; }
   .mp-alert-row { flex-wrap: wrap; }
   .mp-alert-row .el-button { flex: 1 1 46%; min-height: 40px; margin: 0; }

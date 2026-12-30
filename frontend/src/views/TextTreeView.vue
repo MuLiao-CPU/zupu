@@ -25,7 +25,7 @@
     <div class="canvas-outer">
       <div ref="wrapRef" class="canvas-wrap"
            @wheel.prevent="onWheel"
-           @mousedown="onDown" @mousemove="onMove" @mouseup="onUp" @mouseleave="onUp"
+           @mousedown="onDown"
            @dblclick="zoomReset"
            @click="onCanvasClick"
            @touchstart.passive="onTouchStart" @touchmove="onTouchMove" @touchend="onTouchEnd">
@@ -119,6 +119,7 @@ import { useRouter } from 'vue-router'
 import QuickAddAround from '../components/QuickAddAround.vue'
 import TreeColorLegend from '../components/TreeColorLegend.vue'
 import { useQuickAddSetting } from '../utils/quickAdd'
+import { pathBounds, boundsHitRect } from '../utils/svgBounds'
 import { canEdit } from '../utils/auth'
 import { DEAD_MARK, nameColors, isDeceased } from '../utils/treePalette'
 import { loadTreeColorSettings } from '../utils/treeColorSettings'
@@ -195,8 +196,18 @@ function maxScroll() {
   const { w, h } = contentSize()
   return { x: Math.max(0, w - wrap.clientWidth), y: Math.max(0, h - wrap.clientHeight) }
 }
+// 拖动边界按浏览器实际可滚动范围（scrollWidth/scrollHeight）算：SVG 溢出/旧scrollWidth未刷新时，
+// 浏览器本身就能滚到那里；用布局宽会拖不动（与滚动条行为不一致）。
+function scrollableMax() {
+  const wrap = wrapRef.value
+  if (!wrap) return { x: 0, y: 0 }
+  return {
+    x: Math.max(0, wrap.scrollWidth - wrap.clientWidth),
+    y: Math.max(0, wrap.scrollHeight - wrap.clientHeight)
+  }
+}
 // 设置虚拟滚动位置：滚动能吸收的写 scrollLeft/Top，剩下（含负数）用 translateX/Y 补差。
-function setEffectiveScroll(ex, ey) {
+function applyEffectiveScroll(ex, ey) {
   const wrap = wrapRef.value
   if (!wrap) return
   const max = maxScroll()
@@ -210,6 +221,19 @@ function setEffectiveScroll(ex, ey) {
   shiftX.value = Math.abs(nx) < 0.01 ? 0 : nx
   shiftY.value = Math.abs(ny) < 0.01 ? 0 : ny
   syncView()
+}
+// 拖动平移：多个 mousemove 合并进一帧（只改一次 scroll/响应式 view，避免每事件触发整棵树重渲染）
+let pendingScroll = null
+let scrollRaf = 0
+function scheduleEffectiveScroll(ex, ey) {
+  pendingScroll = { ex, ey }
+  if (scrollRaf) return
+  scrollRaf = requestAnimationFrame(() => {
+    scrollRaf = 0
+    const p = pendingScroll
+    pendingScroll = null
+    if (p) applyEffectiveScroll(p.ex, p.ey)
+  })
 }
 function setZoomOf(nz, clientX, clientY) {
   const wrap = wrapRef.value
@@ -228,7 +252,7 @@ function setZoomOf(nz, clientX, clientY) {
   const nex = (ex + cx) * ratio - cx
   const ney = (ey + cy) * ratio - cy
   zoom.value = z
-  nextTick(() => { setEffectiveScroll(nex, ney) })
+  nextTick(() => { applyEffectiveScroll(nex, ney) })
 }
 function onWheel(e) {
   const step = e.deltaY > 0 ? -0.08 : 0.08
@@ -266,7 +290,7 @@ function onDown(e) {
   const wrap = wrapRef.value
   if (!wrap) return
   dragMoved = false
-  const max = maxScroll()
+  const max = scrollableMax()
   const ex = wrap.scrollLeft - shiftX.value
   const ey = wrap.scrollTop - shiftY.value
   drag = {
@@ -276,6 +300,9 @@ function onDown(e) {
     minX: Math.min(0, ex), maxX: Math.max(max.x, ex),
     minY: Math.min(0, ey), maxY: Math.max(max.y, ey)
   }
+  // 拖到画布外也继续跟随鼠标（之前 mousemove/mouseup 只挂在画布上，拖出边界就停住/不松开）
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
 }
 function onMove(e) {
   if (!drag) return
@@ -283,10 +310,28 @@ function onMove(e) {
   if (!wrap) return
   const ex = Math.min(Math.max(drag.ex - (e.clientX - drag.x), drag.minX), drag.maxX)
   const ey = Math.min(Math.max(drag.ey - (e.clientY - drag.y), drag.minY), drag.maxY)
-  if (Math.abs(e.clientX - drag.x) > 4 || Math.abs(e.clientY - drag.y) > 4) dragMoved = true
-  setEffectiveScroll(ex, ey)
+  if (Math.abs(e.clientX - drag.x) > 4 || Math.abs(e.clientY - drag.y) > 4) {
+    dragMoved = true
+    wrap.classList.add('is-panning') // 真的拖起来后才关闭节点命中（单击选中/打开资料卡不受影响）
+  }
+  scheduleEffectiveScroll(ex, ey)
 }
-function onUp() { drag = null }
+function onUp() {
+  if (drag) {
+    drag = null
+    // 最后一帧的滚动位置落定（避免 rAF 合并丢最后一帧）
+    if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0 }
+    if (pendingScroll) {
+      const p = pendingScroll
+      pendingScroll = null
+      applyEffectiveScroll(p.ex, p.ey)
+    }
+  }
+  window.removeEventListener('mousemove', onMove)
+  window.removeEventListener('mouseup', onUp)
+  const wrap = wrapRef.value
+  if (wrap) wrap.classList.remove('is-panning')
+}
 
 
 // ===== 导出 =====
@@ -337,39 +382,76 @@ async function exportInfinitePdf() {
     exporting.value = false
   }
 }
-function exportPdf() {
-  const str = svgMarkup()
-  if (!str) return
+// 导出期间临时取消视野内渲染（整棵 SVG 节点/连线都克隆进导出文件），结束恢复
+async function withFullRender(fn) {
+  const prev = { x: view.x, y: view.y, w: view.w, h: view.h }
+  view.x = -1e7; view.y = -1e7; view.w = 2e7; view.h = 2e7
+  await nextTick()
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+  try {
+    return await fn()
+  } finally {
+    Object.assign(view, prev)
+    await nextTick()
+  }
+}
+async function exportPdf() {
+  if (exporting.value) return
   const w = window.open('', '_blank')
   if (!w) return
-  // 注意：SFC 里不能出现字面量 script 标签，拆开拼接
-  const sc = '<' + 'script>window.onload=function(){setTimeout(function(){window.print()},300)}</' + 'script>'
-  w.document.write(`<html><head><title>世系图</title></head><body style="margin:0;background:#fff">${str}${sc}</body></html>`)
-  w.document.close()
-}
-function exportSvg() {
-  const str = svgMarkup()
-  if (!str) return
-  downloadBlob(`世系图-纯文字-${Date.now()}.svg`, new Blob([str], { type: 'image/svg+xml;charset=utf-8' }))
-}
-function exportPng() {
-  const str = svgMarkup()
-  if (!str) return
-  const img = new Image()
-  const url = URL.createObjectURL(new Blob([str], { type: 'image/svg+xml;charset=utf-8' }))
-  img.onload = () => {
-    const scale = 2   // 两倍图，打印清晰
-    const canvas = document.createElement('canvas')
-    canvas.width = width.value * scale
-    canvas.height = height.value * scale
-    const ctx = canvas.getContext('2d')
-    ctx.fillStyle = '#fff'
-    ctx.fillRect(0, 0, canvas.width, canvas.height)
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-    canvas.toBlob(b => { if (b) downloadBlob(`世系图-纯文字-${Date.now()}.png`, b) }, 'image/png')
-    URL.revokeObjectURL(url)
+  exporting.value = true
+  try {
+    const str = await withFullRender(() => svgMarkup())
+    if (!str) { w.close(); return }
+    // 注意：SFC 里不能出现字面量 script 标签，拆开拼接
+    const sc = '<' + 'script>window.onload=function(){setTimeout(function(){window.print()},300)}</' + 'script>'
+    w.document.write(`<html><head><title>世系图</title></head><body style="margin:0;background:#fff">${str}${sc}</body></html>`)
+    w.document.close()
+  } finally {
+    exporting.value = false
   }
-  img.src = url
+}
+async function exportSvg() {
+  if (exporting.value) return
+  exporting.value = true
+  try {
+    const str = await withFullRender(() => svgMarkup())
+    if (!str) return
+    downloadBlob(`世系图-纯文字-${Date.now()}.svg`, new Blob([str], { type: 'image/svg+xml;charset=utf-8' }))
+  } finally {
+    exporting.value = false
+  }
+}
+async function exportPng() {
+  if (exporting.value) return
+  exporting.value = true
+  try {
+    const str = await withFullRender(() => svgMarkup())
+    if (!str) return
+    const img = new Image()
+    const url = URL.createObjectURL(new Blob([str], { type: 'image/svg+xml;charset=utf-8' }))
+    await new Promise((resolve) => {
+      img.onload = () => {
+        // 两倍图，打印清晰；超宽大库（1000+ 人可到 4 万 px）按 14000px 上限自动降倍率，避免 canvas 超限
+        const MAX_CANVAS_PX = 14000
+        const baseScale = 2
+        const maxContent = Math.max(width.value, height.value) || 1
+        const scale = Math.min(baseScale, MAX_CANVAS_PX / maxContent)
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, Math.round(width.value * scale))
+        canvas.height = Math.max(1, Math.round(height.value * scale))
+        const ctx = canvas.getContext('2d')
+        ctx.fillStyle = '#fff'
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+        canvas.toBlob(b => { if (b) downloadBlob(`世系图-纯文字-${Date.now()}.png`, b); URL.revokeObjectURL(url); resolve() }, 'image/png')
+      }
+      img.onerror = () => { URL.revokeObjectURL(url); resolve() }
+      img.src = url
+    })
+  } finally {
+    exporting.value = false
+  }
 }
 
 const hasAdoptMark = computed(() => (members.value || []).some(m => Array.isArray(m.adoptions) && m.adoptions.length > 0))
@@ -716,6 +798,8 @@ const layout = computed(() => {
 
 const width = computed(() => layout.value.width)
 const height = computed(() => layout.value.height)
+// 连线包围盒只算一次（布局变化时），滚动/缩放不再逐条正则解析
+const lineBoxes = computed(() => layout.value.lines.map((d) => pathBounds(d)))
 
 // ===== 视野过滤 =====
 const MARGIN = 400
@@ -736,19 +820,13 @@ const visibleNodes = computed(() => {
 })
 const visibleLines = computed(() => {
   const r = viewRect.value
-  return layout.value.lines.filter((d) => {
-    const nums = String(d).match(/-?\d+(?:\.\d+)?/g)
-    if (!nums || nums.length < 4) return true
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
-    for (let i = 0; i + 1 < nums.length; i += 2) {
-      const x = +nums[i], y = +nums[i + 1]
-      if (x < minX) minX = x
-      if (x > maxX) maxX = x
-      if (y < minY) minY = y
-      if (y > maxY) maxY = y
-    }
-    return maxX > r.x0 && minX < r.x1 && maxY > r.y0 && minY < r.y1
-  })
+  const lines = layout.value.lines
+  const boxes = lineBoxes.value
+  const out = []
+  for (let i = 0; i < lines.length; i++) {
+    if (boundsHitRect(boxes[i], r)) out.push(lines[i])
+  }
+  return out
 })
 
 // ===== 方位快捷添加（公共组件 QuickAddAround + utils/quickAdd，与宝塔式同一套） =====
@@ -841,6 +919,9 @@ onBeforeUnmount(() => {
   if (el) el.removeEventListener('scroll', onCanvasScroll)
   window.removeEventListener('resize', syncView)
   if (viewRaf) cancelAnimationFrame(viewRaf)
+  if (scrollRaf) cancelAnimationFrame(scrollRaf)
+  window.removeEventListener('mousemove', onMove)
+  window.removeEventListener('mouseup', onUp)
 })
 </script>
 
@@ -851,6 +932,9 @@ onBeforeUnmount(() => {
 .toolbar .hint { color: #999; font-size: 12px; }
 .canvas-outer { position: relative; height: calc(100vh - 150px); }
 .canvas-wrap { height: 100%; overflow: auto; border: 1px solid #eee; background: #fff; touch-action: none; cursor: grab; }
+.canvas-wrap.is-panning { cursor: grabbing; }
+/* 拖动中节点不参与命中测试，避免每帧命中/悬停重绘 */
+.canvas-wrap.is-panning .t-node { pointer-events: none; }
 .adopt-dot { stroke: #fffdf6; stroke-width: 0.8; }
 .adopt-legend { font-size: 12px; color: #8a7f6d; white-space: nowrap; margin-left: 4px; }
 .stage { will-change: transform; }

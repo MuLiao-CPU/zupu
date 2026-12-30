@@ -145,12 +145,16 @@ import HanziPicker from '../components/HanziPicker.vue'
 import AccountPwDialog from '../components/AccountPwDialog.vue'
 import { genderText } from '../utils/gender'
 import MemberEditDialog from '../components/MemberEditDialog.vue'
+import { createMemberLabeler } from '../utils/memberLabel'
 import { branchCtx, branchParams, setCurrent, loadBranches, buildFlatOptions } from '../utils/branchContext'
 import { normalizeMemberGeneration } from '../utils/memberGeneration'
 import { isRuzhui, ruzhuiSuspectIds } from '../utils/ruzhui'
 
 const router = useRouter()
 const members = ref([])
+const memberLabeler = computed(() => createMemberLabeler(members.value))
+// 列表 cellRenderer 在 JS 里调用：不能直接用 computed 引用当函数，取 .value 后调用
+const memberLabel = (m) => memberLabeler.value(m)
 const familySurname = ref('')
 // 外姓入谱开关（默认关）：开=成员姓氏可自由填写/修改
 const allowForeignSurname = ref(false)
@@ -212,7 +216,7 @@ const memberColumns = computed(() => {
         : h(resolveComponent('el-avatar'), { size: 36, shape: 'square', style: 'background:#d9cbb6;color:#8c5a3c;font-size:14px' },
             () => String(rowData.name || rowData.surname || '').charAt(0))) },
     { key: 'name', title: '姓名', width: 110, cellRenderer: ({ rowData }) => h('span', { class: 'c-name-wrap' }, [
-      h('span', { class: 'c-name', onClick: () => goMember(rowData.id) },
+      h('span', { class: 'c-name', title: memberLabel(rowData), onClick: () => goMember(rowData.id) },
         rowData.name || ((rowData.surname || '') + (rowData.given_name || ''))),
       ...(isRuzhui(rowData)
         ? [h('span', { class: 'c-ruzhui', title: '入赘/赘婿（宗法=入赘）' }, '赘婿')]

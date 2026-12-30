@@ -114,6 +114,8 @@ CREATE TABLE IF NOT EXISTS members (
     education VARCHAR(64) DEFAULT '',
     biography TEXT DEFAULT '',
     burial_place VARCHAR(128) DEFAULT '',
+    burial_lng REAL DEFAULT 0,
+    burial_lat REAL DEFAULT 0,
     portrait VARCHAR(256) DEFAULT '',
     married_out VARCHAR(256) DEFAULT '',
     former_name VARCHAR(256) DEFAULT '',
@@ -130,6 +132,8 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE TABLE IF NOT EXISTS spouses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     member_id INT NOT NULL,
+    -- 本人若同时是族内成员（上门女婿/族内女儿等），指向其 members 记录；0=谱外配偶/未认定
+    linked_member_id INT DEFAULT 0,
     surname VARCHAR(16) DEFAULT '',
     given_name VARCHAR(64) DEFAULT '',
     name VARCHAR(64) NOT NULL,
@@ -417,6 +421,105 @@ CREATE TABLE IF NOT EXISTS edit_drafts (
 );
 CREATE INDEX IF NOT EXISTS idx_edit_drafts_status ON edit_drafts (status, id);
 
+-- 微信数据采集（族人自助填报）：采集链接 token + 提交记录（提交内容本身进 edit_drafts 审核队列）
+CREATE TABLE IF NOT EXISTS collect_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token VARCHAR(64) NOT NULL UNIQUE,
+    note VARCHAR(200) DEFAULT '',
+    expires_at VARCHAR(40) DEFAULT '',
+    allow_append INTEGER DEFAULT 0,
+    disabled INTEGER DEFAULT 0,
+    created_by INT DEFAULT 0,
+    created_by_name VARCHAR(64) DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_collect_tokens_token ON collect_tokens (token, disabled);
+
+CREATE TABLE IF NOT EXISTS collect_submissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token VARCHAR(64) NOT NULL,
+    draft_id INT DEFAULT 0,
+    member_name VARCHAR(128) DEFAULT '',
+    father_key VARCHAR(128) DEFAULT '',
+    branch_id INT DEFAULT 0,
+    branch VARCHAR(128) DEFAULT '',
+    branch_key VARCHAR(128) DEFAULT '',
+    target_member_id INT DEFAULT 0,
+    result_member_id INT DEFAULT 0,
+    ip VARCHAR(64) DEFAULT '',
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    reviewed_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_collect_submissions_token ON collect_submissions (token, status);
+CREATE INDEX IF NOT EXISTS idx_collect_submissions_draft ON collect_submissions (draft_id);
+
+-- 微信采集的「亲属自述」明细（payload 里也完整保存一份；此表为可查索引，提交时写入）
+CREATE TABLE IF NOT EXISTS collect_relatives (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    draft_id INT DEFAULT 0,
+    submission_id INT DEFAULT 0,
+    owner_name VARCHAR(128) DEFAULT '',
+    owner_generation INT DEFAULT 0,
+    owner_father VARCHAR(128) DEFAULT '',
+    owner_branch VARCHAR(128) DEFAULT '',
+    relation VARCHAR(32) DEFAULT '',
+    target_name VARCHAR(128) DEFAULT '',
+    target_father VARCHAR(128) DEFAULT '',
+    branch_id INT DEFAULT 0,
+    branch VARCHAR(128) DEFAULT '',
+    note VARCHAR(200) DEFAULT '',
+    rank VARCHAR(32) DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_collect_relatives_draft ON collect_relatives (draft_id);
+CREATE INDEX IF NOT EXISTS idx_collect_relatives_target ON collect_relatives (target_name);
+
+-- 采集交叉比对结果（只产出待确认建议/冲突，不自动写库）
+CREATE TABLE IF NOT EXISTS collect_suggestions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind VARCHAR(16) NOT NULL DEFAULT 'relation',
+    relation VARCHAR(64) DEFAULT '',
+    confidence VARCHAR(8) DEFAULT 'medium',
+    title VARCHAR(255) DEFAULT '',
+    reason TEXT DEFAULT '',
+    pair_key VARCHAR(255) NOT NULL UNIQUE,
+    subject_a TEXT DEFAULT '',
+    subject_b TEXT DEFAULT '',
+    evidence TEXT DEFAULT '',
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    reviewer_by INT DEFAULT 0,
+    reviewer_name VARCHAR(64) DEFAULT '',
+    review_reason VARCHAR(512) DEFAULT '',
+    applied TEXT DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    reviewed_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_collect_suggestions_status ON collect_suggestions (status, id);
+
+-- 采集交叉比对「确认」后写入的成员关系（成员详情「亲属关系」会展示；未入谱前先按草稿挂起，入谱后自动补齐成员 id）
+CREATE TABLE IF NOT EXISTS member_relations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    member_a_id INT DEFAULT 0,
+    member_b_id INT DEFAULT 0,
+    draft_a_id INT DEFAULT 0,
+    draft_b_id INT DEFAULT 0,
+    name_a VARCHAR(128) DEFAULT '',
+    name_b VARCHAR(128) DEFAULT '',
+    relation VARCHAR(64) DEFAULT '',
+    confidence VARCHAR(8) DEFAULT '',
+    source VARCHAR(32) DEFAULT 'collect_cross',
+    evidence TEXT DEFAULT '',
+    suggestion_id INT DEFAULT 0,
+    confirmed_by INT DEFAULT 0,
+    confirmed_by_name VARCHAR(64) DEFAULT '',
+    confirmed_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_member_relations_a ON member_relations (member_a_id);
+CREATE INDEX IF NOT EXISTS idx_member_relations_b ON member_relations (member_b_id);
+CREATE INDEX IF NOT EXISTS idx_member_relations_draft_a ON member_relations (draft_a_id);
+CREATE INDEX IF NOT EXISTS idx_member_relations_draft_b ON member_relations (draft_b_id);
+
 CREATE TABLE IF NOT EXISTS incense_offers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INT DEFAULT 0,
@@ -547,7 +650,7 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_max_tokens', '2048');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_timeout_sec', '180');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_path', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('biography_criteria', '');
-INSERT OR REPLACE INTO settings (key, value) VALUES ('version', '1.4.7');
+INSERT OR REPLACE INTO settings (key, value) VALUES ('version', '1.4.8');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('deployed_at', CAST(strftime('%s','now') AS TEXT));
 INSERT OR IGNORE INTO settings (key, value) VALUES ('account_enabled', '0');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('account_submitters', '[]');
@@ -575,6 +678,21 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		`ALTER TABLE spouses ADD COLUMN native_place VARCHAR(128) DEFAULT ''`,
 		`ALTER TABLE spouses ADD COLUMN current_place VARCHAR(128) DEFAULT ''`,
 		`ALTER TABLE spouses ADD COLUMN burial_place VARCHAR(128) DEFAULT ''`,
+		// 微信采集：审核通过后回写成员 id（交叉比对/确认时定位成员用）
+		`ALTER TABLE collect_submissions ADD COLUMN result_member_id INT DEFAULT 0`,
+		// 微信采集：房支（id + 名称文本都存，防重名房支；branch_key 为防重复/比对用的消歧键）
+		`ALTER TABLE collect_submissions ADD COLUMN branch_id INT DEFAULT 0`,
+		`ALTER TABLE collect_submissions ADD COLUMN branch VARCHAR(128) DEFAULT ''`,
+		`ALTER TABLE collect_submissions ADD COLUMN branch_key VARCHAR(128) DEFAULT ''`,
+		// 微信采集亲属自述：自述人房支 + 对方所属房支（缺省继承自述人房支）
+		`ALTER TABLE collect_relatives ADD COLUMN owner_branch VARCHAR(128) DEFAULT ''`,
+		`ALTER TABLE collect_relatives ADD COLUMN branch_id INT DEFAULT 0`,
+		`ALTER TABLE collect_relatives ADD COLUMN branch VARCHAR(128) DEFAULT ''`,
+		// 葬地坐标（成员/配偶各自独立；0=未打点）。与 burial_place 同实体，导出/导入一并带上。
+		`ALTER TABLE members ADD COLUMN burial_lng REAL DEFAULT 0`,
+		`ALTER TABLE members ADD COLUMN burial_lat REAL DEFAULT 0`,
+		`ALTER TABLE spouses ADD COLUMN burial_lng REAL DEFAULT 0`,
+		`ALTER TABLE spouses ADD COLUMN burial_lat REAL DEFAULT 0`,
 		`ALTER TABLE members ADD COLUMN surname VARCHAR(16) DEFAULT ''`,
 		`ALTER TABLE members ADD COLUMN given_name VARCHAR(64) DEFAULT ''`,
 		`ALTER TABLE members ADD COLUMN birth_era VARCHAR(32) DEFAULT ''`,
@@ -627,6 +745,9 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		// 老数据为 0，仍按 lineage_side 老口径（空/生父→本房，嗣父→主嗣父房）兼容显示。
 		`ALTER TABLE members ADD COLUMN lineage_adoption_id INT DEFAULT 0`,
 		`ALTER TABLE member_adoptions ADD COLUMN mother_id INT DEFAULT 0`,
+		// 嗣母/养母多为嗣父的配偶（spouses 行，不是 members 行）：单独存配偶 id，
+		// 旧版误把配偶 id 写进 mother_id，详情联表 members 显示成无关男性
+		`ALTER TABLE member_adoptions ADD COLUMN mother_spouse_id INT DEFAULT 0`,
 		// 出继/入继：生父在谱外时记文本（如「城东王氏 王某某」）
 		`ALTER TABLE members ADD COLUMN birth_father_text VARCHAR(128) DEFAULT ''`,
 		// 时辰（子丑寅…亥，空=不详）与卒日历标识（lunar/solar，决定详情页与行傳按哪种历显示）
@@ -642,6 +763,9 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		`ALTER TABLE spouses ADD COLUMN sort_order INT DEFAULT 0`,
 		// 女儿配偶的「入赘 / 女婿」标记：''=未标（老数据不显示标签）/ 入赘 / 女婿（仅女性成员的配偶有意义）
 		`ALTER TABLE spouses ADD COLUMN son_in_law_type VARCHAR(16) DEFAULT ''`,
+		// 配偶↔族内成员关联：建表语句里的列对存量库不生效（CREATE TABLE IF NOT EXISTS
+		// 是空操作），各配偶查询会因缺列报错被吞、配偶整批不显示。必须走 ALTER 补列。
+		`ALTER TABLE spouses ADD COLUMN linked_member_id INT DEFAULT 0`,
 		`ALTER TABLE merit_steles ADD COLUMN border VARCHAR(16) DEFAULT 'none'`,
 		// 祠宇志 / 茔墓志：在既有 cemeteries（「祠堂与祖茔」共用表）上扩展，
 		// 不建平行主表；旧行 kind 留空（未分类，不猜），CultureView「祠墓」tab 仍照旧列出。
@@ -679,6 +803,9 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	// （例如旧版允许继配排第 1 任、正配排第 2 任 → 正配回到第 1）。
 	normalizeSpouseOrder(database)
 
+	// 配偶↔成员关联：只建索引，不启动回填改老数据；读取时按互证规则归一。
+	database.Exec(`CREATE INDEX IF NOT EXISTS idx_spouses_linked ON spouses (linked_member_id)`)
+
 	// 注意：曾经有过一次性迁移（settings.birth_calendar_migrated）把全库
 	// birth_calendar/death_calendar 的 ''/solar 统一改成 lunar；这会擅自改写属主的既有库，
 	// 且让所有日期显示口径突然变成农历。现已移除：升级不改任何既有日期值，
@@ -696,6 +823,7 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		father_text VARCHAR(128) DEFAULT '',
 		kind VARCHAR(16) DEFAULT '嗣父',
 		mother_id INTEGER DEFAULT 0,
+		mother_spouse_id INTEGER DEFAULT 0,
 		note VARCHAR(255) DEFAULT '',
 		sort_order INTEGER DEFAULT 0
 	)`)
@@ -706,6 +834,13 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		SELECT id, foster_father_id, '嗣父', 0 FROM members
 		WHERE COALESCE(foster_father_id,0) > 0
 		  AND NOT EXISTS (SELECT 1 FROM member_adoptions a WHERE a.member_id = members.id)`)
+	// 嗣母脏数据修复（仅确定的那类，幂等）：旧版编辑页把「嗣父配偶」的 spouses.id 写进了
+	// mother_id，详情按 members.id 联表就显示成无关男性。仅当 mother_id 恰好是嗣父本人的
+	// 配偶行、且不是女性成员 id 时挪到 mother_spouse_id；其它不确定的行不迁，读取时归一。
+	database.Exec(`UPDATE member_adoptions SET mother_spouse_id = mother_id, mother_id = 0
+		WHERE COALESCE(mother_id,0) > 0 AND COALESCE(mother_spouse_id,0) = 0
+		  AND EXISTS (SELECT 1 FROM spouses s WHERE s.id = member_adoptions.mother_id AND s.member_id = member_adoptions.father_id)
+		  AND NOT EXISTS (SELECT 1 FROM members mo WHERE mo.id = member_adoptions.mother_id AND mo.gender = 2)`)
 
 	// 祠宇志/茔墓志图片迁移（幂等）：旧「祠墓」只有单张 photo，把它回填成 photos JSON 数组，
 	// 老数据在祠宇志/茔墓志里也能看到那张图；photo 列本身保留不动（CultureView 仍按单图渲染）。
@@ -802,12 +937,22 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	database.Exec(`UPDATE branches SET path = CAST(id AS TEXT) WHERE path IS NULL OR path = ''`)
 	database.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_branches_parent_name ON branches(parent_id, name)`)
 
-	// 房支数据迁移：从旧 members.branch 文本去重生成 branches，并回填 branch_id
-	database.Exec(`INSERT OR IGNORE INTO branches (name, sort_order)
-		SELECT DISTINCT TRIM(branch), 0 FROM members WHERE branch IS NOT NULL AND TRIM(branch) <> ''`)
-	database.Exec(`UPDATE members SET branch_id = COALESCE((SELECT b.id FROM branches b WHERE b.name = TRIM(members.branch)), 0)`)
-	// 归一化：把已归属房支的成员 branch 文本对齐为房支规范名（去掉旧数据的首尾空格）
-	database.Exec(`UPDATE members SET branch = (SELECT b.name FROM branches b WHERE b.id = members.branch_id) WHERE branch_id > 0`)
+	// 房支数据迁移：从旧 members.branch 文本去重生成 branches，并回填 branch_id。
+	// 层级化后同名房支可存在于不同上级下，成员 branch 文本多为短名：
+	// 任意层级已有同名房支时绝不新建顶层副本；回填只补 branch_id=0 且
+	// 短名唯一匹配者，绝不覆盖已有的有效 branch_id（否则二层成员会被
+	// 按短名搬到新建的一层同名房支）。已搬走的数据不在此自动搬回。
+	database.Exec(`INSERT INTO branches (name, sort_order)
+		SELECT DISTINCT TRIM(m.branch), 0 FROM members m
+		WHERE m.branch IS NOT NULL AND TRIM(m.branch) <> ''
+		  AND NOT EXISTS (SELECT 1 FROM branches b WHERE b.name = TRIM(m.branch))`)
+	database.Exec(`UPDATE members SET branch_id = (SELECT b.id FROM branches b WHERE b.name = TRIM(members.branch))
+		WHERE COALESCE(branch_id, 0) = 0
+		  AND branch IS NOT NULL AND TRIM(branch) <> ''
+		  AND (SELECT COUNT(*) FROM branches b WHERE b.name = TRIM(members.branch)) = 1`)
+	// 归一化：branch 文本与所属房支同名时去掉首尾空格；文本与房支名不一致时不动
+	database.Exec(`UPDATE members SET branch = (SELECT b.name FROM branches b WHERE b.id = members.branch_id)
+		WHERE branch_id > 0 AND TRIM(COALESCE(branch, '')) = (SELECT b.name FROM branches b WHERE b.id = members.branch_id)`)
 
 	// 性别修复（一次性幂等）：旧版「传代树」把「女」写成了 gender=0（应为 2），
 	// 这些成员在别的页面显示成「男」、统计里男女都漏算 → 统一修正为 2=女。

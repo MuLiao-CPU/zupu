@@ -11,7 +11,7 @@
 #   versionCode / versionName / url / size / sha256 / notes / minSdk / force / stable
 set -euo pipefail
 
-SRC="/vol1/1000/zupu/android"
+SRC="${FAMILY_TREE_ROOT:-/vol1/1000/开发/zupu}/android"   # 2026-12-31：软链 /vol1/1000/zupu 已删，源码在 开发/zupu
 OUT="/vol1/1000/Docker/gateway/packages/zupu/app"
 BASE_URL="https://zupu-update.lijiacore.com:4440/app"
 

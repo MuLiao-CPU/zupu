@@ -49,7 +49,10 @@
     <div class="hm-hint" v-if="!loading && geoHint">{{ geoHint }}</div>
     <div class="hm-hint" v-for="(line, i) in allHintLines" :key="'ah' + i">{{ line }}</div>
     <div class="hm-hint" v-if="renderFail">图表渲染出错：{{ renderFail }}（请刷新或反馈给管理员）</div>
-    <div class="hm-hint" v-if="!loading && tab === 'geo' && precise && !pointsConfigured">
+    <div class="hm-hint" v-if="!loading && tab === 'geo' && geoField === 'burial' && precise">
+      葬地维度按葬地原文 + 已知坐标（地理编码缓存 / 茔墓志已打点记录）本地聚合，无需配置地理编码；没有坐标的葬地仍按省 / 市完整计入明细与着色。
+    </div>
+    <div class="hm-hint" v-if="!loading && tab === 'geo' && precise && !pointsConfigured && geoField !== 'burial'">
       未配置地理编码服务，暂为省级热力。点右上「⚙️ 地理编码设置」填写高德或百度 Key 后即可显示精确落点。
     </div>
 
@@ -88,6 +91,7 @@
         </div>
         <div class="hm-cl-tip">点击一行可开关该类别（再点恢复）</div>
       </div>
+      <div v-if="pointTip.show" class="hm-pt-tip" :style="{ left: pointTip.x + 'px', top: pointTip.y + 'px' }" v-html="pointTip.html"></div>
       <div v-if="loading" class="hm-loading">加载中…</div>
     </div>
 
@@ -97,7 +101,7 @@
         <template v-if="drawerAll"><br />本表为「全部」模式：每条标明命中的类别；<b>现居地同祖籍（未迁出）</b>表示该成员没填现居地，按祖籍坐标落点。</template>
         <template v-else-if="drawerField === 'current'"><br />现居地为空的成员按祖籍落点（未迁出），已在下表标注。</template>
       </div>
-      <el-table :data="members" size="small" style="cursor: pointer" @row-click="goMember" v-loading="drawerLoading">
+      <el-table :data="members" row-key="id" size="small" style="cursor: pointer" @row-click="goMember" v-loading="drawerLoading">
         <el-table-column prop="name" label="姓名" width="96" />
         <el-table-column prop="generation" label="世" width="46" />
         <el-table-column prop="branch" label="房支" width="88" />
@@ -206,7 +210,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import * as echarts from 'echarts'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
@@ -214,8 +218,12 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 // 在线底图规则/配置统一走 utils/basemap.js（祠宇志/茔墓志「地图选点」共用）
 import { TDT_ANN, onlineTileURL, tiandituTileURL } from '../utils/basemap'
+import {
+  filterHeatMembers, buildLocalBurial, computeBurialRegionCounts, countVisibleMembers
+} from '../utils/heatmapLocal'
 
 const router = useRouter()
+const route = useRoute()
 const chartEl = ref(null)
 const wrapEl = ref(null)
 const leafEl = ref(null)
@@ -252,6 +260,9 @@ const drawerProv = ref('')
 const drawerCity = ref('')
 const members = ref([])
 const drawerTitle = ref('')
+// ECharts 精确落点悬停提示（本地葬地聚合的「地名 / 人数 / 前 10 位成员」用）
+const pointTip = reactive({ show: false, x: 0, y: 0, html: '' })
+let pointHits = []
 
 // ---------- 「全部」模式：三类落点分色 + 图例 ----------
 // 类别 key 与后端 /heatmap/points 的 points_by_field[].kind 对应
@@ -436,6 +447,7 @@ const data = ref({
   branchOptions: [],
   geo: { native: [], current: [], burial: [] },
   city: { native: {}, current: {}, burial: {} },
+  burialCoords: {},
   branch: [],
   timeline: { birth: {}, death: {} },
   migration: [],
@@ -552,12 +564,96 @@ function queryParams() {
   if (isAll.value) { const c = catsParam(); if (c) p.cats = c }
   return p
 }
+// 仅房支 / 世代筛选（不带 cats，供全量成员明细与本地聚合复用）
+function scopeParams() {
+  const p = {}
+  if (branch.value) p.branch = branch.value
+  if (genMin.value) p.gen_min = genMin.value
+  if (genMax.value) p.gen_max = genMax.value
+  return p
+}
+function catsMap() {
+  return { native: catEnabled('native'), current: catEnabled('current'), fallback: catEnabled('fallback'), burial: catEnabled('burial') }
+}
+
+// 完整成员明细（/heatmap/members/all）：明细改由前端按当前区域本地筛选，不再受后端 LIMIT 影响
+let allMembersCache = { key: '', at: 0, list: null, promise: null, promiseKey: '' }
+function allMembersKey() { return JSON.stringify(scopeParams()) }
+async function ensureMembersAll(force = false) {
+  const key = allMembersKey()
+  if (!force && allMembersCache.list && allMembersCache.key === key && Date.now() - allMembersCache.at < 120000) {
+    return allMembersCache.list
+  }
+  if (!force && allMembersCache.promise && allMembersCache.promiseKey === key) return allMembersCache.promise
+  const p = (async () => {
+    try {
+      const r = await api.get('/heatmap/members/all', { params: scopeParams() })
+      const list = Array.isArray(r.data && r.data.list) ? r.data.list : []
+      allMembersCache = { key, at: Date.now(), list, promise: null, promiseKey: '' }
+      return list
+    } catch (e) {
+      allMembersCache = { key, at: 0, list: null, promise: null, promiseKey: '' }
+      return null
+    }
+  })()
+  allMembersCache.promise = p
+  allMembersCache.promiseKey = key
+  return p
+}
+
+// 茔墓志已打点坐标（作为葬地本地聚合的「已知坐标」来源之一）
+let gravesCache = { at: 0, list: [], promise: null }
+async function ensureGraves() {
+  if (gravesCache.list.length && Date.now() - gravesCache.at < 120000) return gravesCache.list
+  if (gravesCache.promise) return gravesCache.promise
+  const p = (async () => {
+    try {
+      const r = await api.get('/graves', { params: { has_coord: 1 } })
+      const list = (r.data && r.data.items) || []
+      gravesCache = { at: Date.now(), list, promise: null }
+      return list
+    } catch (e) {
+      gravesCache = { at: 0, list: [], promise: null }
+      return []
+    }
+  })()
+  gravesCache.promise = p
+  return p
+}
+
+function localBurialBatch(rows, graves) {
+  const local = buildLocalBurial(rows, { coords: (data.value && data.value.burialCoords) || null, graves })
+  return {
+    kind: 'burial', label: '葬地', points: local.points, total: local.total,
+    pending: local.pending, totalPlaces: local.total_places
+  }
+}
+
+// 用完整成员数据本地统计葬地维度的省 / 市人数（与明细同口径，避免地图数字与明细对不上）
+function applyLocalBurialCounts(rows) {
+  const d = data.value
+  if (!d || !Array.isArray(rows)) return
+  if (!d.geo) d.geo = {}
+  if (!d.city) d.city = {}
+  if (isAll.value && !catEnabled('burial')) {
+    d.geo.burial = []
+    d.city.burial = {}
+    return
+  }
+  const c = computeBurialRegionCounts(rows)
+  d.geo.burial = c.geo
+  d.city.burial = c.city
+}
 
 async function load() {
   loading.value = true
   try {
     const r = await api.get('/heatmap', { params: queryParams() })
     data.value = r.data
+    if (geoField.value === 'burial' || isAll.value) {
+      const all = await ensureMembersAll()
+      if (Array.isArray(all)) applyLocalBurialCounts(all)
+    }
   } catch (e) {
     // 失败时保留上一次数据
   } finally {
@@ -587,6 +683,11 @@ async function onFieldChange() {
   points.value = []
   pointsAll.value = []
   if (isAll.value) catOn.value = { native: true, current: true, fallback: true, burial: true }
+  // 葬地 / 全部模式：取完整成员数据，用本地聚合刷新葬地省 / 市计数
+  if (geoField.value === 'burial' || isAll.value) {
+    const all = await ensureMembersAll()
+    if (Array.isArray(all)) applyLocalBurialCounts(all)
+  }
   // 必须等新字段的落点拉回来再渲染，否则会先渲染上一次选择的结果
   if (precise.value) { await loadPoints(true) }
   render()
@@ -805,6 +906,35 @@ function escapeHtml(v) {
   return String(v == null ? '' : v).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))
 }
 
+// 落点悬停提示：地名 / 人数 / 前 10 位成员（按 id 聚合，重名成员按成员各自列出）
+function pointTipHtml(p, label) {
+  const name = escapeHtml(String((p && p.name) || ''))
+  const n = Number(p && p.count) || 0
+  let out = `<b>${name}</b><br/>${escapeHtml(label || '')}：${n} 人`
+  const names = ((p && p.names) || []).filter(Boolean)
+  if (names.length) {
+    const shown = names.slice(0, 10).map(escapeHtml).join('、')
+    out += `<br/><span style="color:#999">${shown}${names.length > 10 ? ' 等' : ''}</span>`
+  }
+  return out
+}
+function onChartHover(e) {
+  if (!chartEl.value || !pointHits.length) { pointTip.show = false; return }
+  const r = chartEl.value.getBoundingClientRect()
+  const x = e.clientX - r.left
+  const y = e.clientY - r.top
+  let hit = null
+  for (const h of pointHits) {
+    if (Math.hypot(x - h.x, y - h.y) <= h.r) { hit = h; break }
+  }
+  if (!hit) { pointTip.show = false; return }
+  pointTip.html = hit.html
+  pointTip.x = Math.max(6, Math.min(x + 14, Math.max(6, r.width - 260)))
+  pointTip.y = Math.max(6, y - 12)
+  pointTip.show = true
+}
+function onChartLeave() { pointTip.show = false }
+
 function tileURL(pack, layer) {
   const t = encodeURIComponent(localStorage.getItem('token') || '')
   return `/api/map/tiles/${pack}/${layer}/{z}/{x}/{y}?token=${t}`
@@ -1009,7 +1139,9 @@ function renderLeaf() {
       if (!isFinite(lat) || !isFinite(lng)) return
       const n = Number(p.count) || 1
       L.circleMarker([lat, lng], { radius: 16 + Math.min(n, 6) * 5, stroke: false, fillColor: '#c0392b', fillOpacity: 0.16, interactive: false }).addTo(leafPts)
-      L.circleMarker([lat, lng], { radius: 4, color: '#ffffff', weight: 1, fillColor: '#8e2b20', fillOpacity: 1, interactive: false }).addTo(leafPts)
+      const dot = L.circleMarker([lat, lng], { radius: 4, color: '#ffffff', weight: 1, fillColor: '#8e2b20', fillOpacity: 1, interactive: !!p.name })
+      dot.bindTooltip(pointTipHtml(p, label), { sticky: true })
+      dot.addTo(leafPts)
       if (p.name) {
         L.marker([lat, lng], { interactive: false, icon: L.divIcon({ className: 'hm-leaf-name', html: escapeHtml(p.name), iconSize: [0, 0], iconAnchor: [-7, 3] }) }).addTo(leafPts)
       }
@@ -1037,10 +1169,12 @@ function addAllLeafPoints() {
       const pos = leafOffsetLatLng(lat, lng, off)
       const n = Number(p.count) || 1
       L.circleMarker(pos, { radius: 16 + Math.min(n, 6) * 5, stroke: false, fillColor: color, fillOpacity: 0.16, interactive: false }).addTo(leafPts)
-      L.circleMarker(pos, {
+      const dot = L.circleMarker(pos, {
         radius: 5, color: '#ffffff', weight: 1, fillColor: color, fillOpacity: 1,
         dashArray: b.key === 'fallback' ? '3,2' : undefined
-      }).addTo(leafPts)
+      })
+      dot.bindTooltip(pointTipHtml(p, catMeta(b.key).label), { sticky: true })
+      dot.addTo(leafPts)
       if (p.name) {
         L.marker(pos, { interactive: false, icon: L.divIcon({ className: 'hm-leaf-name', html: escapeHtml(p.name), iconSize: [0, 0], iconAnchor: [-7, 3] }) }).addTo(leafPts)
       }
@@ -1374,7 +1508,10 @@ function activeCatPoints() {
 // 「全部」模式下按类别分色（图例同色），并对同类重叠做屏幕像素级微错开。
 function drawPoints() {
   if (!chart) return
+  pointHits = []
+  pointTip.show = false
   const isAllMode = isAll.value
+  const fieldLabel = geoField.value === 'burial' ? '葬地' : (geoField.value === 'current' ? '现居地' : '籍贯')
   const batches = isAllMode ? activeCatPoints() : [{ key: '', points: points.value }]
   const g = []
   batches.forEach(b => {
@@ -1386,6 +1523,7 @@ function drawPoints() {
       const cx = xy[0] + off[0], cy = xy[1] + off[1]
       const n = Number(p.count) || 1
       const r = 16 + Math.min(n, 6) * 5
+      pointHits.push({ x: cx, y: cy, r: r + 4, html: pointTipHtml(p, b.key ? catMeta(b.key).label : fieldLabel) })
       g.push({
         // 注意：graphic 圆要用绝对坐标（不设 left/top），设 left/top 会按包围盒定位 → 圆心偏移 r
         type: 'circle', zlevel: 2, silent: true,
@@ -1610,6 +1748,8 @@ function renderTimeline(d) {
 
 function render() {
   stopMigAnim()
+  pointHits = []
+  pointTip.show = false
   if (!chart) return
   const d = data.value
   try { renderInner(d) } catch (e) { chart.clear(); renderFail.value = String((e && e.message) || e) }
@@ -1665,14 +1805,30 @@ async function openMembers(province, city) {
   members.value = []
   drawer.value = true
   try {
-    // field=all 用 all；其余按类别 key 传（fallback 归在 current 里，后端按 cats 白名单区分）
+    // field=all 用 all；其余按类别 key 传（fallback 归在 current 里）
     const field = fld === 'all' ? 'all' : (fld === 'fallback' ? 'current' : fld)
-    const params = { ...queryParams(), field, province }
-    if (city) params.city = city
-    const r = await api.get('/heatmap/members', { params })
-    members.value = r.data.list || []
+    // 明细改为前端本地筛选：用完整成员数据按当前省 / 市 + 类别开关过滤（按 id，不按姓名）
+    const all = await ensureMembersAll()
+    if (Array.isArray(all)) {
+      const cats = isAll.value ? catsMap() : null
+      members.value = filterHeatMembers(all, { field, province, city, cats })
+    } else {
+      // 兼容旧后端（没有 /heatmap/members/all）：退回后端明细
+      const params = { ...queryParams(), field, province }
+      if (city) params.city = city
+      const r = await api.get('/heatmap/members', { params })
+      members.value = r.data.list || []
+    }
   } catch (e) {
-    members.value = []
+    try {
+      const field = fld === 'all' ? 'all' : (fld === 'fallback' ? 'current' : fld)
+      const params = { ...queryParams(), field, province }
+      if (city) params.city = city
+      const r = await api.get('/heatmap/members', { params })
+      members.value = r.data.list || []
+    } catch (e2) {
+      members.value = []
+    }
   } finally {
     drawerLoading.value = false
   }
@@ -1724,27 +1880,106 @@ function goMember(row) {
 }
 
 // ---------- 精确热力 / 地理编码 ----------
+// 后端落点（祖籍 / 现居地仍走地理编码；葬地改为前端本地聚合）
+function applyBackendPoints(d, field) {
+  pointsConfigured.value = !!d.configured
+  points.value = d.points || []
+  // 「全部」模式：三类（+未迁出落回）分色落点，kind/fallback 由后端标注
+  pointsAll.value = Array.isArray(d.points_by_field) ? d.points_by_field : []
+  if (field === 'all') points.value = pointsAll.value.flatMap(b => b.points || [])
+  pointsVisibleMembers.value = d.visible_members || 0
+  pointsPending.value = d.pending || 0
+  pointsFailed.value = d.failed || 0
+  pointsTotalPlaces.value = d.total_places || 0
+  pointsHint.value = d.hint || ''
+}
+
+async function fetchBackendPoints(field, loop = false) {
+  let rounds = 0
+  let d = {}
+  do {
+    const r = await api.get('/heatmap/points', { params: { ...queryParams(), field, limit: 50 } })
+    d = r.data || {}
+    rounds++
+    if (loop && (d.pending || 0) > 0 && (d.failed || 0) === 0 && rounds < 10) render()
+  } while (loop && (d.pending || 0) > 0 && (d.failed || 0) === 0 && rounds < 10)
+  applyBackendPoints(d, field)
+  return d
+}
+
+// 本地葬地聚合（不触发后端地理编码）：同一批成员数据既用于落点，也用于明细/省市计数
+function applyLocalBurialPoints(all, batch) {
+  pointsConfigured.value = true
+  points.value = batch.points
+  pointsAll.value = [batch]
+  pointsVisibleMembers.value = countVisibleMembers(all, catsMap())
+  pointsPending.value = batch.pending
+  pointsFailed.value = 0
+  pointsTotalPlaces.value = batch.totalPlaces
+  pointsHint.value = batch.pending > 0 ? `还有 ${batch.pending} 个葬地暂无已知坐标（不影响按省 / 市查看明细）` : ''
+}
+
 async function loadPoints(loop = false) {
   if (!precise.value) { pointsVisibleMembers.value = 0; return }
   pointsLoading.value = true
-  let rounds = 0
   try {
-    do {
-      const r = await api.get('/heatmap/points', { params: { ...queryParams(), field: geoField.value, limit: 50 } })
-      const d = r.data || {}
-      pointsConfigured.value = !!d.configured
-      points.value = d.points || []
-      // 「全部」模式：三类（+未迁出落回）分色落点，kind/fallback 由后端标注
-      pointsAll.value = Array.isArray(d.points_by_field) ? d.points_by_field : []
-      if (isAll.value) points.value = pointsAll.value.flatMap(b => b.points || [])
-      pointsVisibleMembers.value = d.visible_members || 0
-      pointsPending.value = d.pending || 0
-      pointsFailed.value = d.failed || 0
-      pointsTotalPlaces.value = d.total_places || 0
-      pointsHint.value = d.hint || ''
-      rounds++
-      if (loop && pointsPending.value > 0 && pointsFailed.value === 0 && rounds < 10) render()
-    } while (loop && pointsPending.value > 0 && pointsFailed.value === 0 && rounds < 10)
+    const field = geoField.value
+    if (field === 'burial') {
+      // 葬地维度：完全本地聚合（葬地原文 + 已知坐标），不再调用 /heatmap/points
+      const all = await ensureMembersAll()
+      if (Array.isArray(all)) {
+        const graves = await ensureGraves()
+        applyLocalBurialPoints(all, localBurialBatch(all, graves))
+      } else {
+        // 旧后端没有 /heatmap/members/all 时退回后端（保持兼容）
+        await fetchBackendPoints(field, loop)
+      }
+      return
+    }
+    if (field === 'all') {
+      const all = await ensureMembersAll()
+      const useLocalBurial = Array.isArray(all) && catEnabled('burial')
+      let d = { configured: false, points: [], points_by_field: [], visible_members: 0, pending: 0, failed: 0, total_places: 0, hint: '' }
+      if (useLocalBurial) {
+        // 葬地批次由前端本地聚合，后端只解析祖籍 / 现居地（cats 白名单里去掉 burial）
+        const ks = CAT_ORDER.filter(k => k !== 'burial' && catEnabled(k))
+        if (ks.length) {
+          let rounds = 0
+          do {
+            const params = { ...scopeParams(), field: 'all', limit: 50, cats: ks.join(',') }
+            const r = await api.get('/heatmap/points', { params })
+            d = r.data || {}
+            rounds++
+            if (loop && (d.pending || 0) > 0 && (d.failed || 0) === 0 && rounds < 10) render()
+          } while (loop && (d.pending || 0) > 0 && (d.failed || 0) === 0 && rounds < 10)
+        }
+      } else {
+        const r = await api.get('/heatmap/points', { params: { ...queryParams(), field, limit: 50 } })
+        d = r.data || {}
+      }
+      let batches = Array.isArray(d.points_by_field) ? d.points_by_field : []
+      let pending = Number(d.pending) || 0
+      let totalPlaces = Number(d.total_places) || 0
+      if (useLocalBurial) {
+        const graves = await ensureGraves()
+        const batch = localBurialBatch(all, graves)
+        batches = batches.filter(b => b.kind !== 'burial')
+        batches.push(batch)
+        pending += batch.pending
+        totalPlaces += batch.totalPlaces
+      }
+      pointsConfigured.value = !!d.configured || useLocalBurial
+      pointsAll.value = batches
+      points.value = batches.flatMap(b => b.points || [])
+      pointsVisibleMembers.value = Array.isArray(all) ? countVisibleMembers(all, catsMap()) : (d.visible_members || 0)
+      pointsPending.value = pending
+      pointsFailed.value = Number(d.failed) || 0
+      pointsTotalPlaces.value = totalPlaces
+      pointsHint.value = d.hint || (useLocalBurial && pending > 0 ? `葬地还有 ${pending} 个地名暂无已知坐标（不影响明细统计）` : '')
+      return
+    }
+    // 祖籍 / 现居地：沿用后端地理编码
+    await fetchBackendPoints(field, loop)
   } catch (e) {
     pointsConfigured.value = false
     pointsAll.value = []
@@ -1763,7 +1998,11 @@ async function onPreciseChange() {
   } else if (pointsFailed.value > 0) {
     ElMessage.warning(pointsHint.value || `有 ${pointsFailed.value} 个地址解析失败，请检查 Key 是否正确、对应服务是否已开通`)
   } else if (pointsPending.value > 0) {
-    ElMessage.info(`已定位 ${points.value.length} 个点，还有 ${pointsPending.value} 个地名待解析，可再次勾选或稍后重试`)
+    if (geoField.value === 'burial') {
+      ElMessage.info(`已按已知坐标定位 ${points.value.length} 个葬地，还有 ${pointsPending.value} 个地名暂无坐标（明细仍按省 / 市完整统计）`)
+    } else {
+      ElMessage.info(`已定位 ${points.value.length} 个点，还有 ${pointsPending.value} 个地名待解析，可再次勾选或稍后重试`)
+    }
   }
 }
 
@@ -1872,6 +2111,29 @@ async function clearOnline() {
   }
 }
 
+// 可选深链：/heatmap?field=native&province=湖南省&city=邵阳市&precise=1
+// 直接打开对应区域的成员明细抽屉（便于核对「图上人数 vs 明细人数」，不影响默认进入行为）
+async function applyDeepLink() {
+  const q = route.query || {}
+  const field = String(q.field || '')
+  if (field && ['native', 'current', 'burial', 'all'].includes(field) && field !== geoField.value) {
+    geoField.value = field
+    if (isAll.value) catOn.value = { native: true, current: true, fallback: true, burial: true }
+    if (field === 'burial' || field === 'all') {
+      const all = await ensureMembersAll()
+      if (Array.isArray(all)) applyLocalBurialCounts(all)
+    }
+    render()
+  }
+  if (String(q.precise || '') === '1' && !precise.value) {
+    precise.value = true
+    await loadPoints(true)
+    render()
+  }
+  if (!q.province) return
+  await openMembers(String(q.province), q.city ? String(q.city) : '')
+}
+
 onMounted(async () => {
   const el = chartEl.value
   // 注意：zrender 把 touch/pointer 监听挂在同一个 dom 上，且注册早于我们，
@@ -1888,11 +2150,14 @@ onMounted(async () => {
   // 地图缩放/平移后重算精确落点位置
   chart.on('georoam', () => { if (precise.value && points.value.length) drawPoints() })
   chart.on('click', onChartClick)
+  el.addEventListener('mousemove', onChartHover)
+  el.addEventListener('mouseleave', onChartLeave)
   window.addEventListener('resize', onResize)
   window.addEventListener('orientationchange', onResize)
   // 双指缩放/滚轮缩放节流：echarts 每次 pinch 事件固定 ×1.1，手指微动就会放大缩小一大截，
   // 这里在捕获阶段丢掉过密的事件，降低灵敏度（不支持灵敏度配置项）
   await load()
+  await applyDeepLink()
   // 首次进入：等两帧让布局（页签栏/筛选栏/提示条）稳定后再完整刷一次，
   // 否则会出现「第一次进来空白、切换一次才显示」。
   requestAnimationFrame(() => requestAnimationFrame(() => refreshView()))
@@ -1985,6 +2250,8 @@ onBeforeUnmount(() => {
     chartEl.value.removeEventListener('touchmove', onTouchMoveZoom, { capture: true })
     chartEl.value.removeEventListener('touchend', onTouchEndZoom, { capture: true })
     chartEl.value.removeEventListener('touchcancel', onTouchEndZoom, { capture: true })
+    chartEl.value.removeEventListener('mousemove', onChartHover)
+    chartEl.value.removeEventListener('mouseleave', onChartLeave)
   }
   if (chart) { chart.dispose(); chart = null }
 })
@@ -2021,6 +2288,7 @@ onBeforeUnmount(() => {
 .hm-cl-num { margin-left: auto; color: #1b3f77; }
 .hm-cl-tip { color: #9aa2ad; font-size: 11px; margin-top: 3px; }
 .hm-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #6b7280; background: rgba(255, 255, 255, 0.6); font-size: 14px; }
+.hm-pt-tip { position: absolute; z-index: 720; pointer-events: none; max-width: 280px; background: rgba(255, 255, 255, .97); border: 1px solid #e3e8ef; border-radius: 6px; padding: 6px 8px; box-shadow: 0 2px 10px rgba(0, 0, 0, .12); font-size: 12px; line-height: 1.55; color: #303133; word-break: break-all; }
 .hm-empty-sm { color: #9aa2ad; font-size: 13px; padding: 12px 4px; }
 .hm-tip { color: #9aa2ad; font-size: 12px; padding: 10px 4px; }
 .hm-cfg-hint { color: #9aa2ad; font-size: 12px; line-height: 1.7; }

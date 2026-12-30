@@ -3,7 +3,11 @@ package handler
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -144,12 +148,286 @@ func (h *SettingsHandler) UpdateMDNS(c *gin.Context) {
 	})
 }
 
+// ======================== 外网访问地址（采集链接前缀）========================
+
+// PublicBaseURLKey 设置键：外网访问地址（settings.public_base_url）。
+//
+//	空 = 跟随「当前访问地址」（浏览器 location.origin；没有浏览器时用请求的 scheme+Host）；
+//	非空 = 如 https://zupu.example.com:8443（可带端口、可带路径前缀，如 https://example.com/zupu）。
+//
+// 用途：管理员常从局域网 IP（如 http://192.168.1.5:8080）访问后台，生成的采集链接在别人手机微信里打不开；
+// 填了这个外网地址后，采集链接一律用它做前缀。
+// 注意：服务端在本机，无法知道自己被映射成的公网域名/端口——这个值只能人工填（或从反代头里识别到公网域名时提示）。
+const PublicBaseURLKey = "public_base_url"
+
+// publicBaseURLMaxLen 外网访问地址长度上限（防误贴一大段文本）
+const publicBaseURLMaxLen = 200
+
+// NormalizePublicBaseURL 校验并规范化「外网访问地址」：
+//   - 空串 = 合法（表示「跟随当前访问地址」，用于清空设置）
+//   - 必须以 http:// 或 https:// 开头（scheme 统一小写入库）
+//   - 必须有主机名；主机名统一小写（域名不区分大小写），端口可选（1~65535）
+//   - 可带路径前缀，结尾多余的斜杠一律去掉（空/"/" → 无路径）
+//   - 不接受空格、用户名密码、? 查询串、# 片段（会拼出坏链接）
+func NormalizePublicBaseURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if len(s) > publicBaseURLMaxLen {
+		return "", fmt.Errorf("外网访问地址过长（最多 %d 个字符）", publicBaseURLMaxLen)
+	}
+	if strings.ContainsAny(s, " \t\r\n") {
+		return "", errors.New("外网访问地址不能包含空格（如 https://zupu.example.com:8443）")
+	}
+	lower := strings.ToLower(s)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return "", errors.New("外网访问地址必须以 http:// 或 https:// 开头（如 https://zupu.example.com:8443）")
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", errors.New("外网访问地址格式不正确（如 https://zupu.example.com:8443）")
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return "", errors.New("外网访问地址缺少主机名（如 https://zupu.example.com:8443）")
+	}
+	if u.User != nil {
+		return "", errors.New("外网访问地址不要包含用户名/密码")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", errors.New("外网访问地址不要带 ? 查询串或 # 片段")
+	}
+	// 尾随冒号（http://x: ）留空端口 → 视为非法
+	if strings.HasSuffix(u.Host, ":") {
+		return "", errors.New("外网访问地址的端口格式不正确（如 https://zupu.example.com:8443）")
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", errors.New("外网访问地址的端口需为 1~65535 的数字")
+		}
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Host)
+	// 路径前缀：保留大小写与转义，去掉结尾多余的斜杠（"/zupu/" → "/zupu"，"/" → ""）
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	out := scheme + "://" + host + path
+	if _, err := url.Parse(out); err != nil {
+		return "", errors.New("外网访问地址格式不正确（如 https://zupu.example.com:8443）")
+	}
+	return out, nil
+}
+
+// PublicBaseURL 读取生效的「外网访问地址」（settings.public_base_url）。
+// 空串 = 未设置（采集链接回退到当前访问地址）。库里若有历史非法值，按未设置处理，避免拼出坏链接。
+func PublicBaseURL(db *sql.DB) string {
+	var v string
+	db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = ?), '')`, PublicBaseURLKey).Scan(&v)
+	norm, err := NormalizePublicBaseURL(v)
+	if err != nil {
+		return ""
+	}
+	return norm
+}
+
+// firstHeaderToken 取请求头里逗号分隔列表的第一个值（多级反代时最左边 = 客户端访问的原始值）
+func firstHeaderToken(v string) string {
+	if i := strings.IndexByte(v, ','); i >= 0 {
+		v = v[:i]
+	}
+	return strings.TrimSpace(v)
+}
+
+// requestBaseURL 用当前请求推导「访问基地址」（等同浏览器 location.origin 的来源）：
+// 优先反向代理带的 X-Forwarded-Proto / X-Forwarded-Host，否则用请求自身 scheme + Host。
+// 只用于展示与自动识别，不落库。
+func requestBaseURL(r *http.Request) string {
+	scheme := "http"
+	if r != nil && r.TLS != nil {
+		scheme = "https"
+	}
+	host := ""
+	if r != nil {
+		host = strings.TrimSpace(r.Host)
+		if p := strings.ToLower(firstHeaderToken(r.Header.Get("X-Forwarded-Proto"))); p == "http" || p == "https" {
+			scheme = p
+		}
+		if h := firstHeaderToken(r.Header.Get("X-Forwarded-Host")); h != "" {
+			host = h
+		}
+	}
+	if host == "" {
+		return ""
+	}
+	norm, err := NormalizePublicBaseURL(scheme + "://" + host)
+	if err != nil {
+		return ""
+	}
+	return norm
+}
+
+// hostIsPrivate 判断 Host（可带端口）是否为内网/本机地址：
+// 内网 IP（IPv4 私有 / IPv6 ULA / 回环 / 链路本地 / 100.64.0.0/10 CGNAT）与 localhost / *.local /
+// 不带点的内网短名都算「非公网」——这种地址不能当外网地址自动填。
+func hostIsPrivate(hostport string) (bool, string) {
+	h := strings.TrimSpace(hostport)
+	if h == "" {
+		return true, ""
+	}
+	if hostStr, _, err := net.SplitHostPort(h); err == nil {
+		h = hostStr
+	} else {
+		// 没有端口；IPv6 裸地址（如 [::1] 或 ::1）
+		h = strings.Trim(h, "[]")
+	}
+	h = strings.TrimSuffix(strings.ToLower(h), ".")
+	if h == "" {
+		return true, h
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
+			ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+			return true, h
+		}
+		// 100.64.0.0/10（运营商级 NAT / 内网穿透服务常用）同样不是公网地址
+		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return true, h
+		}
+		return false, h
+	}
+	// 主机名：localhost / *.localhost / *.local / 不带点的内网短名都不算公网域名
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") ||
+		strings.HasSuffix(h, ".local") || !strings.Contains(h, ".") {
+		return true, h
+	}
+	return false, h
+}
+
+// GetPublicBaseURL 读取「外网访问地址」设置。
+// GET /api/settings/public-base-url
+func (h *SettingsHandler) GetPublicBaseURL(c *gin.Context) {
+	pub := PublicBaseURL(h.DB)
+	reqBase := requestBaseURL(c.Request)
+	eff := pub
+	source := "setting"
+	if eff == "" {
+		eff = reqBase
+		source = "request"
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"public_base_url":    pub,
+		"request_base_url":   reqBase,
+		"effective_base_url": eff,
+		"source":             source,
+	})
+}
+
+// UpdatePublicBaseURL 保存/清空「外网访问地址」。
+// PUT /api/settings/public-base-url  body: {"public_base_url":"https://zupu.example.com:8443"}
+// 空串 = 清空（采集链接回退跟随当前访问地址）；非法值 400 且不落库。
+func (h *SettingsHandler) UpdatePublicBaseURL(c *gin.Context) {
+	var body struct {
+		PublicBaseURL *string `json:"public_base_url"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+		return
+	}
+	if body.PublicBaseURL == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 public_base_url 字段"})
+		return
+	}
+	norm, err := NormalizePublicBaseURL(*body.PublicBaseURL)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if norm == "" {
+		// 清空：删除该键（读取端默认空 = 跟随当前访问地址）
+		if _, err := h.DB.Exec(`DELETE FROM settings WHERE key = ?`, PublicBaseURLKey); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存失败：" + err.Error()})
+			return
+		}
+	} else if _, err := h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`, PublicBaseURLKey, norm); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存失败：" + err.Error()})
+		return
+	}
+	reqBase := requestBaseURL(c.Request)
+	eff := norm
+	source := "setting"
+	if eff == "" {
+		eff = reqBase
+		source = "request"
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"public_base_url":    norm,
+		"request_base_url":   reqBase,
+		"effective_base_url": eff,
+		"source":             source,
+	})
+}
+
+// DetectPublicBaseURL 尝试自动识别「外网访问地址」。
+// GET /api/settings/public-base-url/detect
+//
+// 服务端运行在本机，无法知道自己被映射成什么公网域名/端口；最多只能读本次请求的
+// Host / X-Forwarded-Host（走反向代理时由代理带上来）。
+// 规则：只有请求头里的主机是**公网域名**（非内网 IP / 非 localhost / 非内网短名）才给出候选值；
+// 内网 IP 一律不自动填（绝不把内网地址当外网地址），改为提示用户手动填写，并说明服务端看不到映射。
+func (h *SettingsHandler) DetectPublicBaseURL(c *gin.Context) {
+	r := c.Request
+	proto := "http"
+	protoFrom := "请求协议"
+	if r.TLS != nil {
+		proto = "https"
+	}
+	if p := strings.ToLower(firstHeaderToken(r.Header.Get("X-Forwarded-Proto"))); p == "http" || p == "https" {
+		proto = p
+		protoFrom = "X-Forwarded-Proto"
+	}
+	hostRaw := strings.TrimSpace(r.Host)
+	hostFrom := "Host"
+	if fh := firstHeaderToken(r.Header.Get("X-Forwarded-Host")); fh != "" {
+		hostRaw = fh
+		hostFrom = "X-Forwarded-Host"
+	}
+	priv, host := hostIsPrivate(hostRaw)
+	out := gin.H{
+		"detected_base_url": "",
+		"host":              hostRaw,
+		"from":              hostFrom,
+		"proto_from":        protoFrom,
+		"is_private":        priv,
+		"reason":            "",
+	}
+	if hostRaw == "" {
+		out["reason"] = "没有读到访问地址，请手动填写公网地址（如 https://zupu.example.com:8443）"
+		c.JSON(http.StatusOK, out)
+		return
+	}
+	norm, err := NormalizePublicBaseURL(proto + "://" + hostRaw)
+	if err != nil || norm == "" {
+		out["reason"] = "当前访问地址无法识别，请手动填写公网地址（如 https://zupu.example.com:8443）"
+		c.JSON(http.StatusOK, out)
+		return
+	}
+	if priv {
+		out["reason"] = "当前访问地址是局域网/本机地址（" + host + "），服务端在本机无法得知它被映射成什么公网域名/端口，" +
+			"不会把内网地址当外网地址；请手动填写公网地址（如 https://zupu.example.com:8443，可带端口）"
+		c.JSON(http.StatusOK, out)
+		return
+	}
+	out["detected_base_url"] = norm
+	out["reason"] = "已从请求头 " + hostFrom + " 识别到公网域名（" + protoFrom + "：" + proto + "），请确认无误后点「保存」"
+	c.JSON(http.StatusOK, out)
+}
+
 // GetVersion 获取版本号
 func (h *SettingsHandler) GetVersion(c *gin.Context) {
 	var val string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'version'`).Scan(&val)
 	if val == "" {
-		val = "1.4.7"
+		val = "1.4.8"
 	}
 	var sinceStr string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'deployed_at'`).Scan(&sinceStr)

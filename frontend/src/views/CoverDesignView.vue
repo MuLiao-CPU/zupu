@@ -308,6 +308,10 @@ onMounted(async () => {
 .sheet { }
 @media print {
   .no-print { display: none !important; }
+  /* PDF 只留封面内容（.stage 里的封面/封底）；工具栏、样式一览以及以后新增的页面级 UI 都不打印。
+     Element Plus 的浮层（下拉菜单/选择面板/提示）被 Teleport 到 body，不在这里的 DOM 树内，
+     由全局 style.css 的 @media print 统一隐藏。 */
+  .cover-design > *:not(.stage) { display: none !important; }
   .cover-design { max-width: none; }
   .stage { padding: 0; overflow: visible; }
   .pair { display: block; gap: 0; zoom: 1 !important; }

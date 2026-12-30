@@ -202,6 +202,16 @@ type previewResp struct {
 	} `json:"stats"`
 	Warnings      []string `json:"warnings"`
 	SpouseSummary string   `json:"spouse_summary"`
+	// 字辈派语 / 同批解析摘要
+	GenerationPoemSummary string `json:"generation_poem_summary"`
+	AssociationSummary    string `json:"association_summary"`
+	GenerationPoems       []struct {
+		Branch          string   `json:"branch"`
+		StartGeneration int      `json:"start_generation"`
+		Poem            string   `json:"poem"`
+		Chars           []string `json:"chars"`
+		Action          string   `json:"action"`
+	} `json:"generation_poems"`
 }
 
 func previewCSV(t *testing.T, h *MemberIOHandler, csvText string) previewResp {
@@ -260,8 +270,16 @@ func TestExportAndTemplateIncludeLineageSide(t *testing.T) {
 }
 
 func TestImportLineageSideIntoNewDB(t *testing.T) {
-	src, _ := newIOTestEnv(t)
+	src, srcDB := newIOTestEnv(t)
 	seedJiantiao(t, src.DB)
+	// 李归嗣归「李瑞祥」那一房（按名字写入 CSV）
+	var srcRoom int64
+	if err := srcDB.QueryRow(`SELECT a.id FROM member_adoptions a
+		JOIN members m ON m.id = a.member_id JOIN members f ON f.id = a.father_id
+		WHERE m.name='李承祧' AND f.name='李瑞祥'`).Scan(&srcRoom); err != nil {
+		t.Fatalf("查李承祧→李瑞祥的过继关系失败: %v", err)
+	}
+	mustExec(t, srcDB, `UPDATE members SET lineage_adoption_id=? WHERE name='李归嗣'`, srcRoom)
 	rows := exportCSV(t, src)
 	// 新库没有这些 ID/生父ID → 清空，按姓名/生父姓名重新匹配（等同跨库迁移）
 	clearColumns(t, rows, "ID", "生父ID", "生母ID")
@@ -279,6 +297,19 @@ func TestImportLineageSideIntoNewDB(t *testing.T) {
 		if got := lineageOf(t, dstDB, tc.name); got != tc.want {
 			t.Errorf("新库 %s 归属 = %q，期望 %q", tc.name, got, tc.want)
 		}
+	}
+	// 归属房按名字（李瑞祥）：跨库导入后应解析到新库里李承祧那条「嗣父=李瑞祥」的 member_adoptions.id
+	var wantRoom int64
+	if err := dstDB.QueryRow(`SELECT a.id FROM member_adoptions a
+		JOIN members m ON m.id = a.member_id JOIN members f ON f.id = a.father_id
+		WHERE m.name='李承祧' AND f.name='李瑞祥'`).Scan(&wantRoom); err != nil {
+		t.Fatalf("新库查李承祧→李瑞祥的过继关系失败: %v", err)
+	}
+	if got := queryLineageAdoptionID(t, dstDB, "李归嗣"); got != wantRoom {
+		t.Errorf("新库 李归嗣 归属房 = %d，期望 %d（按名字解析）", got, wantRoom)
+	}
+	if got := queryLineageAdoptionID(t, dstDB, "李归生"); got != 0 {
+		t.Errorf("新库 李归生 应为本房（0），实际 %d", got)
 	}
 }
 

@@ -233,6 +233,7 @@ import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
+import { createMemberLabeler } from '../utils/memberLabel'
 import { canRollback, canUseAI } from '../utils/auth'
 import { formatBirth, formatDeath } from '../utils/dateFormat'
 
@@ -317,10 +318,7 @@ function blank() {
 function typeText(t) {
   return t === 'member' ? '族内成员' : (t === 'spouse' ? '配偶' : '其他人员')
 }
-function memberLabel(m) {
-  const n = m.name || ((m.surname || '') + (m.given_name || ''))
-  return `${n}（第${m.generation || '?'}世${m.branch ? ' · ' + m.branch : ''}）`
-}
+const memberLabel = computed(() => createMemberLabeler(members.value))
 function lifeLine(b) {
   const parts = []
   const bt = formatBirth(b)

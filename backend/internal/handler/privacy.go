@@ -339,6 +339,8 @@ func applyMemberLevel(m *Member, item string, lvl int) {
 	case "burial":
 		if lvl == 0 {
 			m.BurialPlace = ""
+			m.BurialLng = 0
+			m.BurialLat = 0
 		}
 	case "places":
 		if lvl == 0 {

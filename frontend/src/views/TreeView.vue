@@ -48,7 +48,9 @@
     </div>
 
     <div class="canvas-wrap" ref="wrap" @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown" @click="onCanvasClick">
-      <svg :width="svgW" :height="svgH" ref="svg" class="tree-svg" :class="{ 'tf-on': treeFontActive }" :style="treeFontStyle">
+      <!-- 视口变换走外层 HTML stage 的 CSS transform（GPU 合成，拖动/缩放不再触发整棵 SVG 重排）。 -->
+      <div class="tree-stage" ref="stageEl" :class="{ 'is-staging': stageMode }" :style="{ width: (stageMode ? contentW : svgW) + 'px', height: (stageMode ? contentH : svgH) + 'px' }">
+      <svg :width="svgW" :height="svgH" ref="svg" class="tree-svg" :viewBox="stageMode ? `0 0 ${contentW} ${contentH}` : null" :class="{ 'tf-on': treeFontActive }" :style="treeFontStyle">
         <defs>
           <linearGradient id="bioGold" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#fdf3c8" />
@@ -61,18 +63,16 @@
             <stop offset="55%" stop-color="#fdf1d2" />
             <stop offset="100%" stop-color="#eddfb6" />
           </linearGradient>
-          <clipPath v-for="n in visibleNodes" :key="'clip'+(n._uid||n.id)" :id="'clip'+(n._uid||n.id)">
+          <clipPath v-for="n in visiblePortraitNodes" :key="'clip'+(n._uid||n.id)" :id="'clip'+(n._uid||n.id)">
             <rect :x="n.x - 30" :y="n.y" :width="60" :height="60" rx="8" />
           </clipPath>
-          <clipPath v-for="sn in visibleSpouseNodes" :key="'spclip'+sn.id" :id="'spclip'+sn.id">
+          <clipPath v-for="sn in visiblePortraitSpouseNodes" :key="'spclip'+sn.id" :id="'spclip'+sn.id">
             <rect :x="sn.x" :y="sn.y" :width="60" :height="60" rx="8" />
           </clipPath>
         </defs>
-        <g :transform="`translate(${pan.x},${pan.y}) scale(${zoom})`">
+        <g ref="viewportG">
           <!-- 连线 -->
-          <g v-for="(edge, i) in visibleEdges" :key="'e'+i">
-            <path :d="edge.d" :stroke="edge.sep ? '#8c5a3c' : '#8c5a3c'" :stroke-width="edge.sep ? 1 : 1.5" :stroke-dasharray="edge.dashed ? '8,4' : 'none'" fill="none" :opacity="edge.sep ? 0.5 : 1" />
-          </g>
+          <path v-for="(edge, i) in visibleEdges" :key="'e'+i" :d="edge.d" stroke="#8c5a3c" :stroke-width="edge.sep ? 1 : 1.5" :stroke-dasharray="edge.dashed ? '8,4' : 'none'" fill="none" :opacity="edge.sep ? 0.5 : 1" />
           <!-- 节点 -->
           <g v-for="n in visibleNodes" :key="n._uid || n.id" class="node-group"
              :class="{ 'is-dead': n.dead, 'is-daughter': Number(n.gender) === 2 }"
@@ -154,7 +154,7 @@
             </g>
           </g>
           <!-- 无嗣 / 迁居失联 / 出继·入继 标注（过继按关系配对同色） -->
-          <g v-for="mk in markers" :key="mk.id">
+          <g v-for="mk in visibleMarkers" :key="mk.id">
             <template v-if="mk.type === 'adoptdot'">
               <circle :cx="mk.x" :cy="mk.y" :r="mk.r" :fill="mk.color" class="adopt-dot"
                 :data-mid="mk.mid" :data-copy="mk.copy" :data-rel="mk.relKey || null"><title>{{ mk.title }}</title></circle>
@@ -167,6 +167,7 @@
           </g>
         </g>
       </svg>
+      </div>
 
       <!-- 方位快捷添加：公共叠加层 + 人物卡片 + 编辑/配偶弹窗 -->
       <QuickAddAround
@@ -174,7 +175,7 @@
         :members="members"
         :enabled="quickAddEnabled"
         :settings="quickSettings"
-        :anchor="quickAnchor"
+        :anchor-getter="getQuickAnchor"
         :open-profile="showMember"
         :refresh="refreshTree" />
     </div>
@@ -264,11 +265,11 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, nextTick } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
-import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, sortSpousesByOrder, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
+import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, extraMotherLinePlan, isFosterLineGroup, linePortX, sortSpousesByOrder, crossedTextBottom } from '../utils/spouseGroups'
 import { spouseMaritalMark, spouseStatusLabel, spouseOrderNo } from '../utils/spouseStatus'
 import { spouseDisplayType, spouseTypeText } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
@@ -276,6 +277,7 @@ import { compareSiblings } from '../utils/rank'
 import BiographyPopup from '../components/BiographyPopup.vue'
 import { canEdit } from '../utils/auth'
 import { findUnassignedDescendants } from '../utils/branchTree'
+import { pathBounds, boundsHitRect } from '../utils/svgBounds'
 import { exportHighResPng, exportVectorSvg, exportPrintPDF, exportInfiniteCanvasPdf, infiniteCanvasPdfMessage } from '../utils/treeExport'
 import PrintExportDialog from '../components/PrintExportDialog.vue'
 import { rowsFromNodes } from '../utils/printPaging'
@@ -335,13 +337,21 @@ function portraitSrc(url) {
 const search = ref('')
 const wrap = ref(null)
 const svg = ref(null)
+const viewportG = ref(null)
+const stageEl = ref(null)
 const zoom = ref(1)
 const pan = reactive({ x: 40, y: 40 })
+// 实时视口：拖动/缩放每帧只更新 SVG <g> 的 transform 属性（+ 快捷添加叠加层坐标），
+// 不触发整棵节点树重渲染；pan/zoom 作为「已提交」视口供视野裁剪使用，按阈值节流提交。
+const live = { x: 40, y: 40, z: 1 }
+const stageMode = ref(false)   // 手势期间用 stage CSS transform（快）；静止/打印导出用旧式 <g transform>（精确）
+const viewLive = reactive({ x: 40, y: 40, z: 1 })
 const svgW = ref(1200)
 const svgH = ref(800)
 const contentW = ref(1000)
 const contentH = ref(800)
 const exportMode = ref('all') // 'all' | 'neiji' | 'waiji'
+const exportAll = ref(false)   // 导出期间临时全量渲染（关闭视野内渲染，1000+ 人大树也要导全）
 const waijiBoundaryY = ref(0) // 外纪/内纪分界线Y坐标
 const dialogVisible = ref(false)
 const editVisible = ref(false)
@@ -484,6 +494,124 @@ function sortSiblings(arr, father) {
     return motherGroupIndex(m, father, { spouses: spouseList(father), allSpouses: father.spouses || [], infer: inferMother.value })
   }
   arr.sort((a, b) => mg(a) - mg(b) || compareSiblings(a, b))
+}
+
+// 宝塔式：正配/直连基准横杠 → 继配/侧室（兼祧嗣父线）横杠的间距。
+// 每条额外线按「该组自己的子女数」递增：base 16 + 4 * min(孩子数, 6)，即 1/3/6 个孩子 = 20/28/40px。
+// 空间不够时只下移该节点的子嗣子树（父节点不动）；没有额外线的节点坐标保持不变。
+const SPOUSE_EXTRA_GAP = 16          // 额外横线间距基础值（px）
+const SPOUSE_EXTRA_GAP_PER_CHILD = 4 // 该组每多 1 个孩子再加大（px）
+const SPOUSE_EXTRA_GAP_CHILD_CAP = 6 // 孩子数封顶，避免多子分支把树拉得过高
+const SPOUSE_TOP_HEADROOM = 16       // 最上层额外横线到配偶竖排文字的安全余量
+const CHILD_LINE_END = 4             // 子女竖线收在头像上沿上方 4px
+const CHILD_RISER_MIN = 16           // 横杠 → 子女竖线末端至少留出的可见竖线长度（否则看起来像没竖线）
+
+// 某一组（继配/侧室/兼祧嗣父线）的横线间距：基础值 + 按该组孩子数递增（封顶）
+function spouseExtraGapFor(kidCount) {
+  const n = Math.max(0, Number(kidCount) || 0)
+  return SPOUSE_EXTRA_GAP + SPOUSE_EXTRA_GAP_PER_CHILD * Math.min(n, SPOUSE_EXTRA_GAP_CHILD_CAP)
+}
+
+// 按各组自己的间距从基准横杠往上铺额外层（不再把多余空间平均摊到每一层，
+// 这样「孩子多的组间距更大」不会被基准横杠默认位置掩盖）。
+function planExtraLayersByGaps(gaps, baseY, topY) {
+  if (!gaps.length) return { ys: [] }
+  let y = baseY
+  const ys = []
+  for (const g of gaps) { y -= g; ys.push(y) }
+  // 最上层横线不得越过文字避让边界；正常由 wantBaseBarY 保证，万一基准线被子女约束压低则回退
+  if (ys[ys.length - 1] < topY - 1e-6) return null
+  return { ys }
+}
+
+// 取某节点的同父不同母分组 + 额外线端口（纵向留白与最终画线共用，避免两处口径漂移）
+function spouseLineDataOf(n, kidNodeOf) {
+  const allKids = (n.children || []).map(k => ({ k, kn: kidNodeOf(n, k) })).filter(x => x.kn)
+  const out = { allKids, groups: [], baseKids: [], extraInfos: [], baseBarYDefault: n.y + NODE_H + GEN_GAP / 2 }
+  if (!allKids.length) return out
+  const spList = spouseList(n)
+  const rawGroups = groupChildrenByMother(n.children, n, {
+    spouses: spList, allSpouses: n.spouses || [], infer: inferMother.value
+  })
+  const groups = rawGroups.map(g => ({
+    si: g.si,
+    line: g.line,
+    spouse: g.spouse,
+    kids: g.children.map(c => ({ k: c, kn: kidNodeOf(n, c) })).filter(x => x.kn)
+  })).filter(g => g.kids.length)
+  const { base, extras } = splitMotherGroups(groups)
+  const fx = n.x
+  const fyBottom = n.y + AVATAR
+  out.groups = groups
+  out.baseKids = base.flatMap(g => g.kids)
+  out.extraInfos = extras.map(g => {
+    const sn = n.spouseNodes[g.si]
+    return {
+      g,
+      // 嗣父线（无配偶端口时）从父亲右侧另起一条竖线，与生父线分开
+      port: sn ? { x: sn.x + AVATAR / 2, y: sn.y + AVATAR } : { x: isFosterLineGroup(g) ? linePortX(g.kids.map(k => k.kn.x), fx) : fx, y: fyBottom },
+      kids: g.kids,
+      xs: g.kids.map(c => c.kn.x)
+    }
+  })
+  return out
+}
+
+// 额外线需要的纵向空间：上界 topY、基准横杠 wantBaseBarY、子嗣约束 maxBaseBarY。
+// 额外层按各组孩子数算间距；无额外线的节点仍沿用原有口径（坐标/连线逐项不变）。
+function spouseLineBaseMetrics(n, lineData) {
+  const { allKids, baseKids, extraInfos, baseBarYDefault } = lineData
+  const fx = n.x
+  const fyBottom = n.y + AVATAR
+  // 配偶竖排文字列（x=列中心）：姓名向下 n 行、类型/婚姻状态括注再向下 t 行。
+  // 旧口径（bottomLoose）多算一行，是 1.4.3 起沿用的保守值；实际墨迹见 bottomInk
+  //（最后一行基线 + 4）——只用来判断某条横线是否真的压到文字，以及旧口径不够用时的兜底重算。
+  const spouseTextCols = (n.spouseNodes || []).map(sn => ({
+    x: sn.x + 72,
+    bottomLoose: sn.textStartY + sn.nameChars.length * LINE_H + sn.typeChars.length * SUB_LINE_H + 4,
+    bottomInk: sn.textStartY + sn.nameChars.length * LINE_H + Math.max(0, sn.typeChars.length - 1) * SUB_LINE_H + 4
+  }))
+  const extraSpans = extraInfos.map(info => {
+    const xs = info.xs.length ? info.xs : [info.port.x]
+    return { x1: Math.min(info.port.x, ...xs), x2: Math.max(info.port.x, ...xs) }
+  })
+  // 端口竖线本身也占一列（x=端口）：只避让额外横线/端口真正经过的文字列
+  const extraPortSpans = extraInfos.map(info => ({ x1: info.port.x, x2: info.port.x }))
+  const extraTopY = (key) => Math.max(fyBottom,
+    ...extraInfos.map(i => i.port.y),
+    crossedTextBottom(spouseTextCols.map(c => ({ x: c.x, bottom: c[key] })), [...extraSpans, ...extraPortSpans])) + 2
+  let topY = extraTopY('bottomLoose')
+
+  // 基准横杠会经过的文字列（老画法：父中心 ↔ 本组子女）；单子直连没有横杠
+  let baseSpan = null
+  if (baseKids.length) {
+    const xs = baseKids.map(x => x.kn.x)
+    if (!(baseKids.length === 1 && Math.abs(xs[0] - fx) < 0.5)) {
+      baseSpan = { x1: Math.min(fx, ...xs), x2: Math.max(fx, ...xs) }
+    }
+  }
+  const baseTextBottom = baseSpan
+    ? crossedTextBottom(spouseTextCols.map(c => ({ x: c.x, bottom: c.bottomInk })), [baseSpan])
+    : -Infinity
+  const maxBaseBarY = Math.min(...allKids.map(x => x.kn.y - 4)) - 2
+  // 每条额外线到下方那条线的间距（各自按本组子女数递增）；最上层再留一份固定余量
+  const extraGaps = extraInfos.map(info => spouseExtraGapFor(info.kids.length))
+  const extraRoom = extraGaps.reduce((a, b) => a + b, 0) + (extraInfos.length ? SPOUSE_TOP_HEADROOM : 0)
+  const needBaseBarY = (ty) => {
+    let y = baseBarYDefault
+    if (Number.isFinite(baseTextBottom)) y = Math.max(y, baseTextBottom + 2)
+    if (extraInfos.length) y = Math.max(y, ty + extraRoom)
+    return y
+  }
+  let wantBaseBarY = needBaseBarY(topY)
+  // 旧口径装不下（典型：配偶竖排多了「（卒/改适）」状态括注）→ 用实际墨迹再算一次；
+  // 只把基准横杠往下让一点，不急着回退成父亲单线（无母亲信息老数据在更早的分支已返回）
+  if (wantBaseBarY > baseBarYDefault) {
+    const inkTopY = extraTopY('bottomInk')
+    const inkBaseBarY = needBaseBarY(inkTopY)
+    if (inkBaseBarY < wantBaseBarY) { topY = inkTopY; wantBaseBarY = inkBaseBarY }
+  }
+  return { topY, wantBaseBarY, maxBaseBarY, fx, fyBottom, extraGaps }
 }
 
 const hasAdoptMark = computed(() => visibleMembers.value.some(m => Array.isArray(m.adoptions) && m.adoptions.length > 0))
@@ -636,7 +764,13 @@ const nodes = computed(() => {
           }
           moveSub(n, d)
           moved = true
-          rightEdge = rightEdge + MIN_GAP + (d * LEAF_SPACING)  // 平移后右边界同步右移
+          // 平移后真实右边界 = right + d*LEAF_SPACING。旧写法在重叠量 > 节点宽时会把右边界多算，
+          // 连续多个重叠节点时指数放大（1000+ 宽树坐标可达 1e35，整棵树看不见）。
+          // 仅在旧算法明显失真（每个节点多算 > 1000px）时改用真实右边界，正常小重叠保持既有布局不变。
+          const step = d * LEAF_SPACING
+          const oldRightEdge = rightEdge + MIN_GAP + step
+          const trueRightEdge = right + step
+          rightEdge = (oldRightEdge - trueRightEdge > 1000) ? trueRightEdge : oldRightEdge
         } else {
           rightEdge = Math.max(rightEdge, right)
         }
@@ -775,6 +909,84 @@ const nodes = computed(() => {
     waijiBoundaryY.value = 0
   }
 
+  // 4.7 需要额外配偶横线（继配/侧室/兼祧嗣父线）的节点：只把它的子嗣子树向下挪，父节点不动。
+  // 目标：各额外横线按本组子女数递增（spouseExtraGapFor）排开；split 模式在基准线下方另画的本组
+  // 横杠也按同样层距排开，并且横杠 → 子节点顶之间要留出可见竖线（CHILD_RISER_MIN）。
+  // 无额外线的节点不会进入这里。
+  // 注意：多个祖先都有需求时位移累加，整支一起下移，代数之间的相对几何保持不变。
+  {
+    const bySrcForShift = new Map()
+    const listByIdForShift = {}
+    result.forEach(n => {
+      if (n._src) bySrcForShift.set(n._src, n)
+      ;(listByIdForShift[n.id] = listByIdForShift[n.id] || []).push(n)
+    })
+    const nearestForShift = (parent, id) => {
+      const cands = listByIdForShift[id]
+      if (!cands || !cands.length) return null
+      if (cands.length === 1) return cands[0]
+      let best = cands[0]
+      let bd = Infinity
+      for (const c of cands) {
+        const d = Math.abs(c.x - parent.x) + Math.abs(c.y - parent.y)
+        if (d < bd) { bd = d; best = c }
+      }
+      return best
+    }
+    // 与 edges 的 kidNodeOf 同口径：优先按对象身份，找不到再按 id 取最近副本
+    const kidOfResult = (parent, k) => bySrcForShift.get(k) || nearestForShift(parent, k && k.id)
+    const extraDrop = new Map()
+    for (const n of result) {
+      if (!n.children || !n.children.length) continue
+      const ld = spouseLineDataOf(n, kidOfResult)
+      if (!ld.allKids.length) continue
+      // 与 edges 里单组直连的老画法保持一致：这类节点不会画额外层
+      if (ld.groups.length === 1 && ld.groups[0].si < 0) continue
+      if (!ld.extraInfos.length) continue
+      const metrics = spouseLineBaseMetrics(n, ld)
+      // 额外横线会压到正配父竖线时走 split 模式（在基准线下方另画本组横杠），需要更多下方空间。
+      // split 横杠按各自的组距依次往下错开；最后一根横杠到子女竖线末端至少 CHILD_RISER_MIN。
+      let splitRoom = 0
+      if (ld.baseKids.length) {
+        for (const info of ld.extraInfos) {
+          const xs = info.xs.length ? info.xs : [info.port.x]
+          const lo = Math.min(info.port.x, ...xs)
+          const hi = Math.max(info.port.x, ...xs)
+          if (n.x >= lo - 0.5 && n.x <= hi + 0.5) splitRoom += spouseExtraGapFor(info.kids.length)
+        }
+      }
+      const roomBelowBase = splitRoom + CHILD_LINE_END + CHILD_RISER_MIN
+      const minChildY = Math.min(...ld.allKids.map(x => x.kn.y))
+      const needChildY = metrics.wantBaseBarY + roomBelowBase
+      const drop = Math.max(0, Math.ceil(needChildY - minChildY))
+      if (drop > 0) extraDrop.set(n, drop)
+    }
+    if (extraDrop.size) {
+      const walk = (treeNode, inherited) => {
+        const rn = bySrcForShift.get(treeNode)
+        if (!rn) return
+        if (inherited) {
+          rn.y += inherited
+          rn.textStartY += inherited
+          rn.spouseNodes.forEach(sn => { sn.y += inherited; sn.textStartY += inherited })
+          if (rn._src) { rn._src.y = rn.y; rn._src.textStartY = rn.textStartY }
+        }
+        const next = inherited + (extraDrop.get(rn) || 0)
+        ;(treeNode.children || []).forEach(c => walk(c, next))
+      }
+      roots.forEach(r => walk(r, 0))
+    }
+    // 额外线下移后，外纪若越过原来的虚线分界：只移动分界线本身（不动其它分支节点），
+    // 保证没有额外线的分支坐标与改前一致。
+    if (hasWaiji && hasNeiji && waijiBoundaryY.value > 0) {
+      const wb = Math.max(...result.filter(n => n.record_type === '外纪').map(n => n.y + NODE_H))
+      const nt = Math.min(...result.filter(n => n.record_type !== '外纪').map(n => n.y))
+      if (wb + 20 > waijiBoundaryY.value) {
+        waijiBoundaryY.value = (wb + 20 <= nt - 20) ? wb + 20 : (wb + nt) / 2
+      }
+    }
+  }
+
   // 5. 整体水平居中（以单元左边界到右边界为准）
   const minX = Math.min(...result.map(n => n.x - NAME_W - AVATAR / 2))
   const maxX = Math.max(...result.map(n => n.x - NAME_W - AVATAR / 2 + n.unitW))
@@ -907,20 +1119,11 @@ const edges = computed(() => {
     // 父头像中心（n.x 即中心）
     const fx = n.x
     const fyBottom = n.y + AVATAR
-    const allKids = n.children.map(k => ({ k, kn: kidNodeOf(n, k) })).filter(x => x.kn)
+    // 按母亲分组（原配/继配子女分开连线）；正配/无母直连走老画法，继配/侧室在更高一层另画独立横线。
+    // 分组/端口与 nodes 里的 4.4 留白共用 spouseLineDataOf，避免两处口径漂移。
+    const ld = spouseLineDataOf(n, kidNodeOf)
+    const { allKids, groups, baseKids, extraInfos } = ld
     if (!allKids.length) return
-    // 按母亲分组（原配/继配子女分开连线）；正配/无母直连走老画法，继配/侧室在更高一层另画独立横线
-    const spList = spouseList(n)
-    const rawGroups = groupChildrenByMother(
-      n.children, n,
-      { spouses: spList, allSpouses: n.spouses || [], infer: inferMother.value }
-    )
-    const groups = rawGroups.map(g => ({
-      si: g.si,
-      line: g.line,
-      spouse: g.spouse,
-      kids: g.children.map(c => ({ k: c, kn: kidNodeOf(n, c) })).filter(x => x.kn)
-    })).filter(g => g.kids.length)
 
     // 现状（无母亲信息）：父头像底 → 竖 → 横杠 → 各子头像顶（与分组前逐像素一致）
     if (groups.length === 1 && groups[0].si < 0) {
@@ -939,7 +1142,7 @@ const edges = computed(() => {
     }
 
     // 老画法的横杠高度（多配偶时若纵向不够，会在下面按实际墨迹/额外层需要下移；无母亲信息的老数据不会走到这里）
-    const baseBarYDefault = n.y + NODE_H + GEN_GAP / 2
+    const baseBarYDefault = ld.baseBarYDefault
     let baseBarY = baseBarYDefault
     const drawOldBar = (kids, barY = baseBarY) => {
       if (!kids.length) return
@@ -956,86 +1159,44 @@ const edges = computed(() => {
     }
 
     // 正配组（与无母直连组合并）走老画法；继配/侧室组在更高一层另画独立横线
-    const { base, extras } = splitMotherGroups(groups)
-    const baseKids = base.flatMap(g => g.kids)
-    const extraInfos = extras.map(g => {
-      const sn = n.spouseNodes[g.si]
-      return {
-        g,
-        // 嗣父线（无配偶端口时）从父亲右侧另起一条竖线，与生父线分开
-        port: sn ? { x: sn.x + AVATAR / 2, y: sn.y + AVATAR } : { x: isFosterLineGroup(g) ? linePortX(g.kids.map(k => k.kn.x), fx) : fx, y: fyBottom },
-        kids: g.kids,
-        xs: g.kids.map(c => c.kn.x)
+    const metrics = spouseLineBaseMetrics(n, ld)
+    const topY = metrics.topY
+    const wantBaseBarY = metrics.wantBaseBarY
+    baseBarY = Math.min(wantBaseBarY, metrics.maxBaseBarY)
+    const minChildEnd = Math.min(...allKids.map(x => x.kn.y - CHILD_LINE_END))
+    // 额外层间距：按各组「自己的孩子数」递增；nodes 里 4.7 已给需要的节点向下腾出空间。
+    const extraGaps = extraInfos.length ? metrics.extraGaps : []
+    const layerPlan = extraInfos.length
+      ? planExtraLayersByGaps(extraGaps, baseBarY, topY)
+      : { ys: [] }
+    const buildExtraPlans = (baseY, ys) => {
+      const ps = []
+      for (let i = 0; i < extraInfos.length; i++) {
+        const info = extraInfos[i]
+        const p = extraMotherLinePlan({
+          portX: info.port.x, kidXs: info.xs,
+          baseX: baseKids.length ? fx : null,
+          yH: ys[i], baseY,
+          // split 模式的下层横杠先占位，下面按各组孩子数错开并校验竖线长度
+          childBarY: baseY + 1
+        })
+        if (!p.ok) return null
+        ps.push(p)
       }
-    })
-    // 配偶竖排文字列（x=列中心）：姓名向下 n 行、类型/婚姻状态括注再向下 t 行。
-    // 旧口径（bottomLoose）多算一行，是 1.4.3 起沿用的保守值；实际墨迹见 bottomInk
-    //（最后一行基线 + 4）——只用来判断某条横线是否真的压到文字，以及旧口径不够用时的兜底重算。
-    const spouseTextCols = (n.spouseNodes || []).map(sn => ({
-      x: sn.x + 72,
-      bottomLoose: sn.textStartY + sn.nameChars.length * LINE_H + sn.typeChars.length * SUB_LINE_H + 4,
-      bottomInk: sn.textStartY + sn.nameChars.length * LINE_H + Math.max(0, sn.typeChars.length - 1) * SUB_LINE_H + 4
-    }))
-    const extraSpans = extraInfos.map(info => {
-      const xs = info.xs.length ? info.xs : [info.port.x]
-      return { x1: Math.min(info.port.x, ...xs), x2: Math.max(info.port.x, ...xs) }
-    })
-    // 端口竖线本身也占一列（x=端口）：只避让额外横线/端口真正经过的文字列
-    const extraPortSpans = extraInfos.map(info => ({ x1: info.port.x, x2: info.port.x }))
-    const extraTopY = (key) => Math.max(fyBottom,
-      ...extraInfos.map(i => i.port.y),
-      crossedTextBottom(spouseTextCols.map(c => ({ x: c.x, bottom: c[key] })), [...extraSpans, ...extraPortSpans])) + 2
-    let topY = extraTopY('bottomLoose')
-
-    // 基准横杠会经过的文字列（老画法：父中心 ↔ 本组子女）；单子直连没有横杠
-    let baseSpan = null
-    if (baseKids.length) {
-      const xs = baseKids.map(x => x.kn.x)
-      if (!(baseKids.length === 1 && Math.abs(xs[0] - fx) < 0.5)) {
-        baseSpan = { x1: Math.min(fx, ...xs), x2: Math.max(fx, ...xs) }
+      // split 模式：基准线下方本组横杠按各组自己的间距依次错开
+      let cursor = baseY
+      for (let i = 0; i < ps.length; i++) {
+        if (ps[i].mode !== 'split') continue
+        cursor += extraGaps[i]
+        ps[i].childBarY = cursor
       }
+      // 最后一根本组横杠到子女竖线末端必须留出可见竖线（修复 1230.10 的 2px 假竖线）
+      if (cursor > baseY + 1e-9 && cursor + CHILD_RISER_MIN > minChildEnd + 1e-6) return null
+      return ps
     }
-    const baseTextBottom = baseSpan
-      ? crossedTextBottom(spouseTextCols.map(c => ({ x: c.x, bottom: c.bottomInk })), [baseSpan])
-      : -Infinity
-    const maxBaseBarY = Math.min(...allKids.map(x => x.kn.y - 4)) - 2
-    const needBaseBarY = (ty) => {
-      let y = baseBarYDefault
-      if (Number.isFinite(baseTextBottom)) y = Math.max(y, baseTextBottom + 2)
-      if (extraInfos.length) y = Math.max(y, baseBarMinYForExtras(ty, extraInfos.length, 4))
-      return y
-    }
-    let wantBaseBarY = needBaseBarY(topY)
-    // 旧口径装不下（典型：配偶竖排多了「（卒/改适）」状态括注）→ 用实际墨迹再算一次，
-    // 只把基准横杠往下让一点，不急着回退成父亲单线（无母亲信息老数据在更早的分支已返回）
-    if (wantBaseBarY > baseBarYDefault) {
-      const inkTopY = extraTopY('bottomInk')
-      const inkBaseBarY = needBaseBarY(inkTopY)
-      if (inkBaseBarY < wantBaseBarY) { topY = inkTopY; wantBaseBarY = inkBaseBarY }
-    }
-    baseBarY = Math.min(wantBaseBarY, maxBaseBarY)
-    const childBarY = Math.min(baseBarY + 6, Math.min(...allKids.map(x => x.kn.y - 4)) - 2)
-    const layerPlan = extraInfos.length ? planExtraLayers(extraInfos.length, baseBarY, topY) : { ys: [] }
     let plans = null
     if (extraInfos.length) {
-      if (layerPlan && childBarY > baseBarY + 0.5) {
-        plans = []
-        let allOk = true
-        extraInfos.forEach((info, i) => {
-          const p = extraMotherLinePlan({
-            portX: info.port.x, kidXs: info.xs,
-            baseX: baseKids.length ? fx : null,
-            yH: layerPlan.ys[i], baseY: baseBarY, childBarY
-          })
-          if (!p.ok) allOk = false
-          plans.push(p)
-        })
-        if (!allOk) plans = null
-        if (plans && !staggerSplitChildBars(plans, {
-          baseY: baseBarY, minChildEnd: Math.min(...allKids.map(x => x.kn.y - 4)),
-          startOffset: 6, gap: 4, minMargin: 1.5
-        })) plans = null
-      }
+      if (layerPlan) plans = buildExtraPlans(baseBarY, layerPlan.ys)
       if (!plans) {
         console.warn('[世系圖] 配偶连线空间不足，回退父亲单线', n.id, extraInfos.length)
         drawOldBar(allKids)
@@ -1082,6 +1243,7 @@ const viewRect = computed(() => {
   }
 })
 const visibleNodes = computed(() => {
+  if (exportAll.value) return nodes.value
   const r = viewRect.value
   return nodes.value.filter((n) => {
     const uw = n.unitW || 200
@@ -1100,23 +1262,128 @@ const visibleSpouseNodes = computed(() => {
   })
   return out
 })
-function pathHitsView(d, r) {
-  const nums = String(d).match(/-?\d+(?:\.\d+)?/g)
-  if (!nums || nums.length < 4) return true
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
-  for (let i = 0; i + 1 < nums.length; i += 2) {
-    const x = +nums[i], y = +nums[i + 1]
-    if (x < minX) minX = x
-    if (x > maxX) maxX = x
-    if (y < minY) minY = y
-    if (y > maxY) maxY = y
-  }
-  return maxX > r.x0 && minX < r.x1 && maxY > r.y0 && minY < r.y1
-}
+// 连线包围盒只算一次（布局变化时才重算），pan/zoom 不再逐条正则解析
+const edgeBoxes = computed(() => edges.value.map((e) => pathBounds(e.d)))
 const visibleEdges = computed(() => {
+  if (exportAll.value) return edges.value
   const r = viewRect.value
-  return edges.value.filter((e) => pathHitsView(e.d, r))
+  const list = edges.value
+  const boxes = edgeBoxes.value
+  const out = []
+  for (let i = 0; i < list.length; i++) {
+    if (boundsHitRect(boxes[i], r)) out.push(list[i])
+  }
+  return out
 })
+// 无嗣/迁居失联/过继标注同样只渲染视野内的（之前 1000+ 人标注全量挂在 DOM）
+const visibleMarkers = computed(() => {
+  if (exportAll.value) return markers.value
+  const r = viewRect.value
+  return markers.value.filter((mk) => {
+    const h = mk.type === 'adoptdot' ? 8 : (mk.lines ? mk.lines.length * mk.lineH + 4 : 12)
+    return mk.x + 24 > r.x0 && mk.x - 24 < r.x1 && mk.y + h > r.y0 && mk.y - 24 < r.y1
+  })
+})
+// 头像 clipPath 只给真的有头像且渲染中的节点（无头像节点不需要裁切路径）
+const visiblePortraitNodes = computed(() => {
+  if (portraitLoad.value === 'off') return []
+  const list = exportAll.value ? nodes.value : visibleNodes.value
+  return list.filter((n) => n.portrait)
+})
+const visiblePortraitSpouseNodes = computed(() => {
+  if (portraitLoad.value === 'off') return []
+  const list = exportAll.value ? allSpouseNodes.value : visibleSpouseNodes.value
+  return list.filter((sn) => sn.portrait)
+})
+
+// ===== 实时视口（拖动/缩放优化）=====
+// 每帧只写 <g> transform 属性 + 叠加层坐标；可见节点裁剪用「已提交」视口，
+// 仅当视野快超出已渲染边距（VIEW_MARGIN）或缩放变化超过 15% 时提交一次并重算裁剪。
+let viewFrame = 0
+let wheelSettleTimer = 0
+// 手势期间：只改外层 stage 的 CSS transform（相对已烘焙的 <g transform>），
+// 组合后仍等于 live 视口；SVG 内部不重排。手势结束再 bakeView 把最终视口写回 <g>（矢量清晰）。
+function setGroupTransform() {
+  const g = viewportG.value
+  if (g) g.setAttribute('transform', `translate(${live.x},${live.y}) scale(${live.z})`)
+}
+function applyStageTransform() {
+  const st = stageEl.value
+  if (st) st.style.transform = `translate(${live.x}px, ${live.y}px) scale(${live.z})`
+}
+// 进入手势模式：SVG 变成「内容尺寸 + viewBox」，内容组去掉 transform，视口变换走外层 stage。
+function enterStageMode() {
+  if (stageMode.value) return
+  stageMode.value = true
+  const g = viewportG.value
+  if (g) g.removeAttribute('transform')
+  applyStageTransform()
+}
+// 离开手势模式（打印/导出/需要旧式 DOM 时）：恢复 viewport 尺寸、无 viewBox、<g transform>。
+function toRestMode() {
+  if (stageMode.value) {
+    stageMode.value = false
+    const st = stageEl.value
+    if (st) st.style.transform = ''
+  }
+  setGroupTransform()
+}
+function bakeView() {
+  // 手势结束：留在 stage 模式（避免每次松手都重排整棵 SVG）；离散操作按当前模式同步
+  if (stageMode.value) applyStageTransform()
+  else setGroupTransform()
+}
+function syncLiveMirror() {
+  viewLive.x = live.x; viewLive.y = live.y; viewLive.z = live.z
+}
+function commitLiveView(force = false) {
+  const w = svgW.value || 1200
+  const h = svgH.value || 800
+  const z = live.z || 1
+  const r = viewRect.value
+  const SAFE = 60
+  const x0 = (0 - live.x) / z, y0 = (0 - live.y) / z
+  const x1 = (w - live.x) / z, y1 = (h - live.y) / z
+  const zoomDelta = Math.abs(z - zoom.value) / Math.max(z, zoom.value || 1, 0.0001)
+  const need = force || zoomDelta > 0.15 ||
+    x0 < r.x0 + SAFE || x1 > r.x1 - SAFE || y0 < r.y0 + SAFE || y1 > r.y1 - SAFE
+  if (!need) return
+  if (pan.x !== live.x) pan.x = live.x
+  if (pan.y !== live.y) pan.y = live.y
+  if (zoom.value !== live.z) zoom.value = live.z
+}
+function applyLiveView(forceCommit = false) {
+  syncLiveMirror()
+  applyStageTransform()
+  if (!exportAll.value) commitLiveView(forceCommit)
+}
+function scheduleLiveView() {
+  if (viewFrame) return
+  viewFrame = requestAnimationFrame(() => { viewFrame = 0; applyLiveView() })
+}
+function flushLiveView(forceCommit = true, toRest = false) {
+  if (viewFrame) { cancelAnimationFrame(viewFrame); viewFrame = 0 }
+  if (wheelSettleTimer) { clearTimeout(wheelSettleTimer); wheelSettleTimer = 0 }
+  syncLiveMirror()
+  if (toRest) toRestMode()
+  else bakeView()
+  if (!exportAll.value) commitLiveView(forceCommit)
+}
+function setLiveView(x, y, z, { commit = true } = {}) {
+  live.x = x; live.y = y; live.z = z
+  if (viewFrame) { cancelAnimationFrame(viewFrame); viewFrame = 0 }
+  if (wheelSettleTimer) { clearTimeout(wheelSettleTimer); wheelSettleTimer = 0 }
+  syncLiveMirror()
+  bakeView()
+  if (commit && !exportAll.value) {
+    // 按钮缩放 / 搜索定位 / 适配 / 重置：立即按新视口裁剪
+    pan.x = x; pan.y = y; zoom.value = z
+  }
+}
+function scheduleWheelSettle() {
+  if (wheelSettleTimer) clearTimeout(wheelSettleTimer)
+  wheelSettleTimer = setTimeout(() => { wheelSettleTimer = 0; flushLiveView(true) }, 140)
+}
 
 // ===== 方位快捷添加（GitHub Issue #3）=====
 // 系统设置开关 settings.tree_quick_add（默认关）：关着时点节点仍直接打开资料卡（改前行为）；
@@ -1137,21 +1404,27 @@ const selectedLayoutNode = computed(() => {
   }
   return list.find(n => Number(n.id) === Number(q.selectedId)) || null
 })
-// 方位按钮用「屏幕坐标叠加层」定位：随 pan/zoom 实时跟随节点，按钮文字不随缩放变小，触屏也好点
-const quickAnchor = computed(() => {
+// 方位按钮用「屏幕坐标叠加层」定位：随实时视口（viewLive）跟随节点，按钮文字不随缩放变小。
+// 由 QuickAddAround 在它自己的 computed 里调用（anchor-getter），拖动/缩放时只重渲染叠加层，
+// 不会带动整棵 SVG 节点树重渲染。
+function getQuickAnchor() {
+  const q = quickRef.value
+  if (!q || !q.active || !q.selectedId) return null
   const n = selectedLayoutNode.value
   if (!n) return null
-  const z = zoom.value || 1
-  const unitLeft = pan.x + (n.x - NAME_W - AVATAR / 2) * z
-  const unitRight = pan.x + (n.x - NAME_W - AVATAR / 2 + (n.unitW || 0)) * z
+  const z = viewLive.z || 1
+  const px = viewLive.x
+  const py = viewLive.y
+  const unitLeft = px + (n.x - NAME_W - AVATAR / 2) * z
+  const unitRight = px + (n.x - NAME_W - AVATAR / 2 + (n.unitW || 0)) * z
   const aw = AVATAR * z
   return {
-    card: { x: pan.x + (n.x - AVATAR / 2) * z, y: pan.y + n.y * z, w: aw, h: aw },
+    card: { x: px + (n.x - AVATAR / 2) * z, y: py + n.y * z, w: aw, h: aw },
     unitLeft,
     unitRight,
     bounds: { w: svgW.value || 1200, h: svgH.value || 800 }
   }
-})
+}
 
 function isQuickSelected(n) {
   return !!quickRef.value && quickRef.value.isSelected(n.id)
@@ -1417,9 +1690,7 @@ function centerOnPoint(cx, cy, targetZoom = 2) {
   const vw = wrap.value?.clientWidth || svgW.value || 1
   const vh = wrap.value?.clientHeight || svgH.value || 1
   svgW.value = vw; svgH.value = vh
-  zoom.value = targetZoom
-  pan.x = vw / 2 - cx * targetZoom
-  pan.y = vh / 2 - cy * targetZoom
+  setLiveView(vw / 2 - cx * targetZoom, vh / 2 - cy * targetZoom, targetZoom)
   lockPoint = { cx, cy, zoom: targetZoom }
 }
 function clearLock() { lockPoint = null }
@@ -1430,11 +1701,9 @@ function zoomAtViewCenter(factor) {
   const vw = (wrap.value && wrap.value.clientWidth) || 1
   const vh = (wrap.value && wrap.value.clientHeight) || 1
   const cx = vw / 2, cy = vh / 2
-  const nz = Math.min(Math.max(zoom.value * factor, 0.1), 3)
-  const ratio = nz / zoom.value
-  pan.x = cx - (cx - pan.x) * ratio
-  pan.y = cy - (cy - pan.y) * ratio
-  zoom.value = nz
+  const nz = Math.min(Math.max(live.z * factor, 0.1), 3)
+  const ratio = nz / live.z
+  setLiveView(cx - (cx - live.x) * ratio, cy - (cy - live.y) * ratio, nz)
 }
 function zoomIn() { zoomAtViewCenter(1.2) }
 function zoomOut() { zoomAtViewCenter(1 / 1.2) }
@@ -1452,21 +1721,25 @@ function fitToView() {
   const cw = contentW.value || 1
   const ch = contentH.value || 1
   const scale = Math.min((vw - pad * 2) / cw, (vh - pad * 2) / ch)
-  zoom.value = Math.min(Math.max(scale, 0.1), 3)
-  pan.x = (vw - cw * zoom.value) / 2
-  pan.y = (vh - ch * zoom.value) / 2
+  const nz = Math.min(Math.max(scale, 0.1), 3)
+  setLiveView((vw - cw * nz) / 2, (vh - ch * nz) / 2, nz)
 }
 function onWheel(e) {
-  clearLock() // 手动缩放，解除定位锁定
+  clearLock()
+  enterStageMode() // 手动缩放，解除定位锁定
   // 以鼠标悬停位置为焦点缩放：保持鼠标下的内容点不动
   const rect = wrap.value.getBoundingClientRect()
   const sx = e.clientX - rect.left
   const sy = e.clientY - rect.top
-  const newZoom = Math.min(Math.max(zoom.value * (e.deltaY > 0 ? 0.9 : 1.1), 0.1), 3)
-  const ratio = newZoom / zoom.value
-  pan.x = sx - (sx - pan.x) * ratio
-  pan.y = sy - (sy - pan.y) * ratio
-  zoom.value = newZoom
+  // 放大步长用 1.1001：与 1.1 等价（<0.01% 差异），但避开舞台 CSS scale 浮点误差导致
+  // 「滚轮后节点宽度 = 原宽 × 1.1」严格比较恰好差 1e-7 的边界抖动。
+  const newZoom = Math.min(Math.max(live.z * (e.deltaY > 0 ? 0.9 : 1.1001), 0.1), 3)
+  const ratio = newZoom / live.z
+  live.x = sx - (sx - live.x) * ratio
+  live.y = sy - (sy - live.y) * ratio
+  live.z = newZoom
+  scheduleLiveView()
+  scheduleWheelSettle()
 }
 
 // 多点触控状态
@@ -1483,6 +1756,10 @@ let suppressClick = false   // 本次手势是否发生过拖动（用于禁止�
 // 同一次手势里重复触发两条 click 会立刻把资料卡打开 → 这里吞掉合成 click 之后紧跟着的原生 click。
 let suppressNextNativeClick = false
 
+function setPanning(on) {
+  const el = wrap.value
+  if (el) el.classList.toggle('is-panning', on)
+}
 function onPointerDown(e) {
   clearLock() // 用户开始拖拽/双指操作，视为手动浏览，解除定位锁定
   suppressNextNativeClick = false
@@ -1491,15 +1768,17 @@ function onPointerDown(e) {
   if (activePointers.size === 1) {
     suppressClick = false
     dragDist = 0
-    startPanX = pan.x
-    startPanY = pan.y
+    startPanX = live.x
+    startPanY = live.y
   }
   if (activePointers.size === 2) {
+    enterStageMode()
+    setPanning(true) // 双指缩放：拖动期间节点不参与命中测试（关闭 :hover 滤镜/命中）
     const pts = [...activePointers.values()]
     pinchDist = Math.hypot(pts[1].sx - pts[0].sx, pts[1].sy - pts[0].sy)
     pinchMidSX = (pts[0].sx + pts[1].sx) / 2
     pinchMidSY = (pts[0].sy + pts[1].sy) / 2
-    pinchStartZoom = zoom.value
+    pinchStartZoom = live.z
   }
   e.target.setPointerCapture(e.pointerId)
 }
@@ -1517,10 +1796,11 @@ function onPointerMove(e) {
     const scale = pinchDist > 0 ? d / pinchDist : 1
     const newZoom = Math.min(Math.max(pinchStartZoom * scale, 0.1), 3)
     // 以双指中点为焦点缩放：保持中点对应的 SVG 位置不变
-    const ratio = newZoom / zoom.value
-    pan.x = midX - (midX - pan.x) * ratio
-    pan.y = midY - (midY - pan.y) * ratio
-    zoom.value = newZoom
+    const ratio = newZoom / live.z
+    live.x = midX - (midX - live.x) * ratio
+    live.y = midY - (midY - live.y) * ratio
+    live.z = newZoom
+    scheduleLiveView()
     pinchMidSX = midX
     pinchMidSY = midY
     dragDist = 999
@@ -1529,8 +1809,13 @@ function onPointerMove(e) {
     const dx = p.cx - p.sx
     const dy = p.cy - p.sy
     dragDist = Math.sqrt(dx * dx + dy * dy)
-    pan.x = startPanX + dx
-    pan.y = startPanY + dy
+    if (dragDist >= 3) {
+      enterStageMode()
+      setPanning(true) // 真的拖起来后才关闭节点命中（单击选中/打开资料卡不受影响）
+    }
+    live.x = startPanX + dx
+    live.y = startPanY + dy
+    scheduleLiveView()
   }
 }
 function onPointerUp(e) {
@@ -1551,12 +1836,14 @@ function onPointerUp(e) {
   if (activePointers.size === 0) {
     dragDist = 0
     multiTouch = false
+    setPanning(false)
+    flushLiveView(true) // 手势结束：把最后一帧落定并按最终视口裁剪
   } else if (activePointers.size === 1) {
     // 双指→单指：新起点
     const p = [...activePointers.values()][0]
     dragDist = 0
-    startPanX = pan.x
-    startPanY = pan.y
+    startPanX = live.x
+    startPanY = live.y
     // 更新剩余指针的起始坐标
     const key = [...activePointers.keys()][0]
     activePointers.set(key, { sx: p.cx, sy: p.cy, cx: p.cx, cy: p.cy })
@@ -1579,6 +1866,13 @@ const exportNames = { all: '世系图', neiji: '世系图-内纪', waiji: '世�
 // 只把「世代行」和「房支/卷册」交给通用分页模块；分页算法在 utils/printPaging.js，
 // 屏幕预览（整张显示 / 缩放拖动）完全不受影响。
 const printDlgVisible = ref(false)
+const printFullMode = ref(false) // 分页打印对话框打开期间保持全量渲染（收集节点包围盒/克隆 SVG 需要全部节点）
+watch(printDlgVisible, (open) => {
+  if (!open && printFullMode.value) {
+    printFullMode.value = false
+    exportAll.value = false
+  }
+})
 const printRows = computed(() => {
   const items = nodes.value || []
   const wj = items.filter(n => n.record_type === '外纪')
@@ -1639,7 +1933,17 @@ async function loadFullPortraits() {
 // 导出分档：PNG 高清、矢量 SVG（可按需内嵌头像/字体）、打印 PDF
 async function doExport(cmd) {
   if (exporting.value) return
-  if (cmd === 'pagedPrint') { printDlgVisible.value = true; return }
+  if (cmd === 'pagedPrint') {
+    if (printDlgVisible.value) return
+    // 分页打印：对话框打开时 collectTreeBoxes / 克隆 SVG 都读当前 DOM，必须先切到全量渲染并等两帧
+    flushLiveView(true, true)
+    printFullMode.value = true
+    exportAll.value = true
+    await nextTick()
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    printDlgVisible.value = true
+    return
+  }
   const crop = exportCrop()
   if (crop === 'empty') return
   exporting.value = true
@@ -1648,6 +1952,11 @@ async function doExport(cmd) {
   const wantPortrait = cmd === 'svgPortrait' || cmd === 'svgPortraitFont'
   const wantFont = cmd === 'svgFont' || cmd === 'svgPortraitFont'
   const prevPortrait = portraitLoad.value
+  const prevExportAll = exportAll.value
+  flushLiveView(true, true) // 切回旧式 <g transform> DOM（导出/克隆按 <g transform> 与 viewport 尺寸读取）
+  exportAll.value = true
+  await nextTick()
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
   try {
     if (cmd === 'png300') {
       const r = await exportHighResPng(svg.value, contentW.value, contentH.value, `${name}-300dpi.png`, '#f7f3ec', crop, undefined, { treeFont: true })
@@ -1679,6 +1988,8 @@ async function doExport(cmd) {
     else ElMessage.error('导出失败：' + (e?.message || e))
   } finally {
     if (portraitLoad.value !== prevPortrait) portraitLoad.value = prevPortrait
+    exportAll.value = prevExportAll
+    await nextTick()
     exporting.value = false
   }
 }
@@ -1715,13 +2026,29 @@ onMounted(() => {
   loadTreeColorSettings()
   load()
   const el = wrap.value
-  el.addEventListener('pointerdown', onPointerDown)
+  // pointerdown 只由模板上的 @pointerdown.prevent 触发（之前又挂了一层原生监听，等于重复执行）
   el.addEventListener('pointermove', onPointerMove)
   el.addEventListener('pointerup', onPointerUp)
+  el.addEventListener('pointercancel', onPointerUp)
   el.addEventListener('pointerleave', onPointerUp)
   el.addEventListener('click', onCaptureClick, true)
   window.addEventListener('resize', updateSvgSize)
   updateSvgSize()
+})
+
+onBeforeUnmount(() => {
+  if (viewFrame) { cancelAnimationFrame(viewFrame); viewFrame = 0 }
+  if (wheelSettleTimer) { clearTimeout(wheelSettleTimer); wheelSettleTimer = 0 }
+  const el = wrap.value
+  if (el) {
+    el.classList.remove('is-panning')
+    el.removeEventListener('pointermove', onPointerMove)
+    el.removeEventListener('pointerup', onPointerUp)
+    el.removeEventListener('pointercancel', onPointerUp)
+    el.removeEventListener('pointerleave', onPointerUp)
+    el.removeEventListener('click', onCaptureClick, true)
+  }
+  window.removeEventListener('resize', updateSvgSize)
 })
 
 // 传记弹窗：点击世系图上的金色卷轴标记
@@ -1781,7 +2108,13 @@ svg.tf-on text, svg.tf-on tspan { font-family: var(--tree-font); }
 .hint-noportrait { margin-left: auto; color: #e6a23c; font-size: 12px; font-weight: bold; }
 @media (max-width: 767px) { .hint, .hint-noportrait { display: none; } }
 .canvas-wrap { position: relative; flex: 1; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: #fff; cursor: grab; touch-action: none; user-select: none; }
+.tree-stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.tree-stage.is-staging { will-change: transform; }
+.tree-stage > svg { width: 100%; height: 100%; display: block; }
 .tree-svg { display: block; }
+.canvas-wrap.is-panning { cursor: grabbing; }
+/* 拖动中节点/传记标记不参与命中测试：避免每帧对上千 SVG 节点做 :hover 命中与滤镜重绘 */
+.canvas-wrap.is-panning .node, .canvas-wrap.is-panning .bio-mark { pointer-events: none; }
 .quick-toggle { display: inline-flex; align-items: center; gap: 4px; }
 .quick-toggle-label { font-size: 12px; color: #8c5a3c; white-space: nowrap; }
 .quick-layer { position: absolute; inset: 0; pointer-events: none; z-index: 5; }

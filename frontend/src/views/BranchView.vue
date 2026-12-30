@@ -81,8 +81,8 @@
       </el-alert>
       <el-table :data="allMembers" border max-height="360" @selection-change="onSelectChange" ref="memberTable">
         <el-table-column type="selection" width="45" />
-        <el-table-column label="姓名" min-width="100">
-          <template #default="s">{{ s.row.name || (s.row.surname || '') + (s.row.given_name || '') }}</template>
+        <el-table-column label="姓名（父名之子/女）" min-width="180">
+          <template #default="s">{{ memberLabel(s.row) }}</template>
         </el-table-column>
         <el-table-column prop="generation" label="世代" width="70">
           <template #default="s">第 {{ s.row.generation }} 世</template>
@@ -104,11 +104,13 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
+import { createMemberLabeler } from '../utils/memberLabel'
 import { branchCtx, branchLabel, loadBranches } from '../utils/branchContext'
 
 const router = useRouter()
 const branches = ref([])
 const allMembers = ref([])
+const memberLabel = computed(() => createMemberLabeler(allMembers.value))
 const editVisible = ref(false)
 const memberVisible = ref(false)
 const currentBranch = ref({})

@@ -199,6 +199,112 @@
       <el-button type="primary" @click="saveSettings">保存家族设置</el-button>
     </div>
 
+    <!-- 微信数据采集：生成采集链接，微信发给族人自助填报；提交进审核队列 -->
+    <el-card class="section" v-if="isChief">
+      <template #header><span>微信数据采集（族人自助填报）</span></template>
+      <el-alert type="info" :closable="false" show-icon class="collect-tip">
+        <template #title>生成采集链接，通过微信发给族人填写；提交后进入「审核中心」，由理事长/超级管理员审核通过才写入族谱，不直接进正式数据。</template>
+        <div class="collect-tip-body">
+          · 一个链接可多人复用（适合发到各房微信群），也可按支系/人分别生成多个；提交内容不采集 DNA 等敏感项。<br />
+          · 公开页面无需登录，不暴露任何成员列表/管理接口；按 IP 每分钟限流、同链接有效期、
+            「同姓名+同生父」防重复提交。<br />
+          · <b>部署提醒</b>：微信里打开采集链接需要<b>公网可访问的域名/HTTPS</b>（或内网穿透/反向代理到本系统）；
+            仅局域网 IP 在手机微信里打不开。
+        </div>
+      </el-alert>
+
+      <!-- 外网访问地址（settings.public_base_url）：采集链接前缀；留空=跟随当前访问地址 -->
+      <el-alert type="warning" :closable="false" show-icon class="collect-base-tip">
+        <template #title>采集链接要用外网地址（下面这项）</template>
+        <div class="collect-tip-body">
+          · <b>这是外网地址</b>：微信里要能打开采集链接，必须是<b>公网域名 / HTTPS</b>；仅局域网 IP 在别人手机微信里打不开。<br />
+          · 填写了就用它拼链接：<code>{{ effectiveCollectBase }}/collect/&lt;token&gt;</code>；留空则跟随当前浏览器访问地址
+            （<code>{{ currentOrigin }}</code>）。<br />
+          · 可带端口，如 <code>https://zupu.example.com:8443</code>；也可带路径前缀，如 <code>https://example.com/zupu</code>。<br />
+          · 如果你本来就是从外网域名访问后台，留空即可（链接会自动跟随当前访问地址，本身就是外网域名）；
+            从内网 IP 访问后台才需要在这里填外网地址。
+        </div>
+      </el-alert>
+      <el-form label-width="130px" class="settings-form collect-base-form">
+        <el-form-item label="外网访问地址">
+          <div class="collect-base-row">
+            <el-input v-model="publicBaseUrl" placeholder="如 https://zupu.example.com:8443（可带端口/路径前缀；留空=跟随当前访问地址）"
+              maxlength="200" clearable style="max-width: 420px" @keyup.enter="savePublicBaseUrl" />
+            <el-button type="primary" :loading="publicBaseUrlSaving" @click="savePublicBaseUrl">保存外网地址</el-button>
+            <el-button :loading="publicBaseUrlDetecting" @click="detectPublicBaseUrl">尝试自动获取</el-button>
+          </div>
+          <span class="form-hint" v-if="detectInfo">
+            {{ detectInfo.detected_base_url
+              ? `已从请求头 ${detectInfo.from} 识别到公网域名：${detectInfo.detected_base_url}（${detectInfo.reason}）`
+              : detectInfo.reason }}
+          </span>
+          <span class="form-hint" v-else>
+            「尝试自动获取」只能看服务端收到的请求地址（Host / 反代 X-Forwarded-Host）；本机看不到把它映射成的公网域名/端口，
+            如果是局域网地址就<b>不会</b>自动填成外网地址，需要你自己填。
+          </span>
+        </el-form-item>
+        <el-form-item label="当前生效链接前缀">
+          <el-input :model-value="effectiveCollectBase" readonly style="max-width: 420px" class="collect-effective-input">
+            <template #append><el-button @click="copyEffectiveCollectBase">复制</el-button></template>
+          </el-input>
+          <span class="form-hint">{{ savedPublicBaseUrl ? '来自上面的「外网访问地址」设置' : '未设置外网地址 → 跟随当前浏览器访问地址' }}（保存后下面已生成的链接会自动换成新前缀）</span>
+        </el-form-item>
+      </el-form>
+
+      <el-form label-width="110px" class="settings-form">
+        <el-form-item label="链接备注">
+          <el-input v-model="collectForm.note" placeholder="如：长房微信群 / 2026 年续修采集（选填）" maxlength="200" clearable style="max-width: 420px" />
+        </el-form-item>
+        <el-form-item label="有效期">
+          <el-select v-model="collectForm.expires_days" style="width: 160px">
+            <el-option :value="7" label="7 天" />
+            <el-option :value="30" label="30 天" />
+            <el-option :value="90" label="90 天" />
+            <el-option :value="0" label="长期有效" />
+          </el-select>
+          <span class="form-hint">到期后链接自动失效；长期链接可随时手动停用。</span>
+        </el-form-item>
+        <el-form-item label="补充已有成员">
+          <el-switch v-model="collectForm.allow_append" />
+          <span class="form-hint">开启后采集页可选「补充已有成员」（填姓名+世代匹配），提交同样进审核；关闭则只能新增。</span>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" :loading="collectCreating" @click="createCollectToken">生成采集链接</el-button>
+          <el-button @click="loadCollectTokens">刷新列表</el-button>
+        </el-form-item>
+      </el-form>
+      <el-table :data="collectTokens" border size="small" class="table-responsive collect-table" empty-text="还没有采集链接">
+        <el-table-column label="备注" min-width="140">
+          <template #default="s">{{ s.row.note || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="采集链接" min-width="300">
+          <template #default="s">
+            <el-input :model-value="collectLink(s.row)" readonly size="small">
+              <template #append><el-button size="small" @click="copyCollectLink(s.row)">复制</el-button></template>
+            </el-input>
+          </template>
+        </el-table-column>
+        <el-table-column label="有效期至" width="160">
+          <template #default="s">{{ s.row.expires_at ? formatCollectExpiry(s.row.expires_at) : '长期' }}</template>
+        </el-table-column>
+        <el-table-column label="补充" width="80" align="center">
+          <template #default="s">{{ s.row.allow_append ? '允许' : '仅新增' }}</template>
+        </el-table-column>
+        <el-table-column label="已提交" width="80" align="center">
+          <template #default="s">{{ s.row.use_count || 0 }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="80" align="center">
+          <template #default="s"><el-tag size="small" :type="collectTokenStatus(s.row).type">{{ collectTokenStatus(s.row).text }}</el-tag></template>
+        </el-table-column>
+        <el-table-column label="操作" width="130" fixed="right">
+          <template #default="s">
+            <el-button size="small" link type="primary" @click="toggleCollectToken(s.row)">{{ s.row.disabled ? '启用' : '停用' }}</el-button>
+            <el-button size="small" link type="danger" @click="deleteCollectToken(s.row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+
     <!-- 用户权限 / 隐私与权限：按钮 → 弹窗 -->
     <div class="entry-buttons">
       <el-button type="primary" plain @click="openUsersDialog">👥 用户权限（家族职务分配）</el-button>
@@ -429,6 +535,7 @@ import { displayRole, saveRoleAliases } from '../utils/auth'
 import AvatarCropper from '../components/AvatarCropper.vue'
 import { TREE_COLOR_PRESETS, TREE_COLOR_DEFAULTS, colorTone, normalizeHexColor } from '../utils/treePalette'
 import { applyTreeColorSettings } from '../utils/treeColorSettings'
+import { collectLinkFor } from '../utils/collectLink'
 
 // ===== 家族信息 + 始祖设置 =====
 const form = reactive({
@@ -583,6 +690,156 @@ const branchForm = ref({ branch: '' })
 
 const myRole = computed(() => me.value?.role || '')
 const isChief = computed(() => myRole.value === '理事长' || myRole.value === '超级管理员')
+
+// ===== 微信数据采集链接 =====
+const collectTokens = ref([])
+const collectCreating = ref(false)
+const collectForm = reactive({ note: '', expires_days: 30, allow_append: false })
+const currentOrigin = location.origin
+// 外网访问地址（settings.public_base_url）：空 = 跟随当前访问地址；非空 = 采集链接前缀（可带端口/路径前缀）
+const publicBaseUrl = ref('')          // 输入框里的值（保存时会去尾斜杠/小写化）
+const savedPublicBaseUrl = ref('')     // 服务端当前生效的值
+const publicBaseUrlSaving = ref(false)
+const publicBaseUrlDetecting = ref(false)
+const detectInfo = ref(null)           // 「尝试自动获取」的结果（含来源与说明）
+const effectiveCollectBase = computed(() => savedPublicBaseUrl.value || currentOrigin)
+// 采集链接：优先用后端返回的 url（已按外网地址拼好）；否则用已知外网地址；都没有才回退当前访问地址
+function collectLink(t) {
+  return collectLinkFor(t.token, {
+    url: t && t.url,
+    publicBaseUrl: savedPublicBaseUrl.value,
+    origin: currentOrigin
+  })
+}
+async function loadPublicBaseUrl() {
+  try {
+    const { data } = await api.get('/settings/public-base-url')
+    savedPublicBaseUrl.value = data.public_base_url || ''
+    publicBaseUrl.value = savedPublicBaseUrl.value
+  } catch (e) { /* 忽略：取不到时按「跟随当前访问地址」显示 */ }
+}
+async function savePublicBaseUrl() {
+  if (publicBaseUrlSaving.value) return
+  publicBaseUrlSaving.value = true
+  try {
+    const { data } = await api.put('/settings/public-base-url', { public_base_url: publicBaseUrl.value || '' })
+    savedPublicBaseUrl.value = data.public_base_url || ''
+    publicBaseUrl.value = savedPublicBaseUrl.value  // 用服务端规范化后的值（去尾斜杠 / 小写）
+    detectInfo.value = null
+    ElMessage.success(savedPublicBaseUrl.value
+      ? '外网访问地址已保存，采集链接已改用此前缀'
+      : '已清空，采集链接将跟随当前访问地址')
+    await loadCollectTokens()  // 链接前缀变了，重新取一遍（后端会带新前缀的 url）
+  } catch (e) {
+    ElMessage.error('保存失败：' + (e?.response?.data?.error || e?.message || e))
+  } finally {
+    publicBaseUrlSaving.value = false
+  }
+}
+async function detectPublicBaseUrl() {
+  if (publicBaseUrlDetecting.value) return
+  publicBaseUrlDetecting.value = true
+  try {
+    const { data } = await api.get('/settings/public-base-url/detect')
+    detectInfo.value = data
+    if (data.detected_base_url) {
+      // 只识别到公网域名时才回填（内网 IP 服务端不会给候选值）
+      publicBaseUrl.value = data.detected_base_url
+      ElMessage.success(`已从请求头 ${data.from} 识别到公网地址，请确认后点「保存外网地址」`)
+    } else {
+      ElMessage.warning(data.reason || '无法自动获取，请手动填写外网地址')
+    }
+  } catch (e) {
+    ElMessage.error('自动获取失败：' + (e?.response?.data?.error || e?.message || e))
+  } finally {
+    publicBaseUrlDetecting.value = false
+  }
+}
+async function copyEffectiveCollectBase() {
+  await copyText(effectiveCollectBase.value, '链接前缀已复制')
+}
+// 复制到剪贴板（navigator.clipboard 不可用时回退 textarea + execCommand）
+async function copyText(text, okMsg) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text)
+      ElMessage.success(okMsg)
+      return
+    }
+  } catch (e) { /* 继续走兜底 */ }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    document.execCommand('copy')
+    document.body.removeChild(ta)
+    ElMessage.success(okMsg)
+  } catch (e) {
+    ElMessage.warning('复制失败，请手动选中复制')
+  }
+}
+function formatCollectExpiry(s) {
+  const d = new Date(s)
+  if (Number.isNaN(d.getTime())) return s
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+function collectTokenStatus(t) {
+  if (t.disabled) return { text: '已停用', type: 'info' }
+  if (t.expires_at && new Date(t.expires_at).getTime() < Date.now()) return { text: '已过期', type: 'warning' }
+  return { text: '有效', type: 'success' }
+}
+async function loadCollectTokens() {
+  try {
+    const { data } = await api.get('/collect-tokens')
+    collectTokens.value = Array.isArray(data) ? data : []
+  } catch (e) { collectTokens.value = [] }
+}
+async function createCollectToken() {
+  if (collectCreating.value) return
+  collectCreating.value = true
+  try {
+    await api.post('/collect-tokens', {
+      note: collectForm.note,
+      expires_days: Number(collectForm.expires_days) || 0,
+      allow_append: !!collectForm.allow_append
+    })
+    collectForm.note = ''
+    ElMessage.success('采集链接已生成，可复制发给族人')
+    await loadCollectTokens()
+  } catch (e) {
+    ElMessage.error('生成失败：' + (e?.response?.data?.error || e?.message || e))
+  } finally {
+    collectCreating.value = false
+  }
+}
+async function copyCollectLink(t) {
+  await copyText(collectLink(t), '采集链接已复制')
+}
+async function toggleCollectToken(t) {
+  try {
+    await api.put(`/collect-tokens/${t.id}`, { disabled: !t.disabled })
+    ElMessage.success(t.disabled ? '已启用' : '已停用')
+    await loadCollectTokens()
+  } catch (e) {
+    ElMessage.error('操作失败：' + (e?.response?.data?.error || e?.message || e))
+  }
+}
+async function deleteCollectToken(t) {
+  try {
+    await ElMessageBox.confirm('删除后该链接立即失效，已提交的审核记录会保留。', '删除采集链接', { type: 'warning' })
+  } catch (e) { return }
+  try {
+    await api.delete(`/collect-tokens/${t.id}`)
+    ElMessage.success('已删除')
+    await loadCollectTokens()
+  } catch (e) {
+    ElMessage.error('删除失败：' + (e?.response?.data?.error || e?.message || e))
+  }
+}
 const isSuperAdmin = computed(() => myRole.value === '超级管理员')
 
 function roleTagType(role) {
@@ -750,6 +1007,10 @@ onMounted(async () => {
   loadUsers()
   loadBranches()
   loadPrivacy()
+  if (isChief.value) {
+    loadCollectTokens()
+    loadPublicBaseUrl()
+  }
   try {
     const { data } = await api.get('/settings/family-surname')
     form.surname = data.family_surname || ''
@@ -959,4 +1220,14 @@ const roleAliasForm = ref({})
   .privacy-dlg .el-table { font-size: 12px; }
   .privacy-dlg .el-table .cell { padding: 0 3px; }
 }
+
+.collect-tip { margin-bottom: 14px; }
+.collect-tip-body { font-size: 12px; line-height: 1.8; color: #5c554a; }
+.collect-base-tip { margin-bottom: 12px; }
+/* 双类名提高优先级：压过下面 .settings-form 的 520px 上限（输入框 + 两个按钮要能排一行） */
+.settings-form.collect-base-form { max-width: 820px; margin-bottom: 6px; }
+/* 提示文字单独占一行、与输入框左对齐（避免 Element Plus 表单项内被挤成窄列） */
+.collect-base-form .form-hint { flex: 0 0 100%; margin-left: 0; line-height: 1.6; }
+.collect-base-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 0 0 100%; }
+.collect-table { margin-top: 4px; }
 </style>

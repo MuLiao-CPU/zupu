@@ -1,5 +1,7 @@
 <template>
-  <div class="layout">
+  <!-- 公开页（微信采集）：不显示管理端顶栏/侧栏，也不拉任何登录/管理接口 -->
+  <router-view v-if="isPublicPage" />
+  <div v-else class="layout">
     <!-- 顶部导航栏 -->
     <header class="topbar">
       <div class="topbar-inner">
@@ -160,6 +162,7 @@ const familyName = ref('')
 const version = ref(__BUILD_VERSION__)
 const isMobile = ref(false)
 const isBookView = computed(() => /\/(demo-dieji|demo-dieji-land|suzhu|suzhuti|cover-design|branch\/.*\/pushu)/.test(route.path))
+const isPublicPage = computed(() => /^\/collect(\/|$)/.test(route.path))
 const drawerVisible = ref(false)
 const isLoggedIn = ref(false)
 const isGuest = ref(false)        // 本机（127.0.0.1）免登录访客：菜单可用，但**不是登录状态**（顶栏仍显示「登录」，便于随时以管理员身份登录）
@@ -440,20 +443,22 @@ async function loadKbStatus() {
 
 onMounted(() => {
   updateLoginState()
+  checkMobile()
+  window.addEventListener('resize', checkMobile)
+  if (isPublicPage.value) return   // 公开采集页：不拉菜单/账号/支系等登录接口
   loadMenu()                 // 左侧菜单：优先读服务器菜单文件
   openGroupIfNeeded(router.currentRoute.value.path)
   loadSettings()
   loadAccounts()
   loadKbStatus()
   loadBranches()
-  checkMobile()
-  window.addEventListener('resize', checkMobile)
 })
 
 // 路由变化时重新加载家族名和登录状态
 watch(() => router.currentRoute.value.path, (p) => {
   updateLoginState()
   openGroupIfNeeded(p)
+  if (isPublicPage.value) return
   if (localStorage.getItem('token')) {
     loadSettings()
     loadAccounts()

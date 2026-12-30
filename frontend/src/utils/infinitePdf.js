@@ -471,6 +471,9 @@ function pathDToPdf(d) {
 function findContentRoot(svgEl) {
   for (const el of svgEl.children) {
     if (el.tagName && el.tagName.toLowerCase() === 'g') {
+      // 空视口占位组（宝塔式/垂吊图的 viewport-meta）只用于兼容旧式 svg > g[transform] 约定，
+      // 不是真正的绘制内容，跳到下一个 g（内容组通常没有 transform → 返回 svg 根，由 CTM 换算）。
+      if (!el.children.length) continue
       const t = el.getAttribute('transform') || ''
       if (/translate\s*\(/.test(t) && /scale\s*\(/.test(t)) return el
       break

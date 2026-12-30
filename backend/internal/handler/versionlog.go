@@ -64,12 +64,12 @@ func fetchMemberRow(db *sql.DB, id int64) (*Member, error) {
 	err := db.QueryRow(`SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
-		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name
+		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, COALESCE(burial_lng,0), COALESCE(burial_lat,0), portrait, married_out, former_name
 		FROM members WHERE id = ?`, id).Scan(&m.ID, &m.Generation, &m.Branch, &m.BranchID, &m.Surname, &m.GivenName, &m.Name, &m.Zi, &m.Hao,
 		&m.GenerationWord, &m.Rank, &m.Gender, &m.FatherID, &m.MotherID, &m.MotherSpouseID,
 		&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
 		&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.Lifespan,
-		&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName)
+		&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.BurialLng, &m.BurialLat, &m.Portrait, &m.MarriedOut, &m.FormerName)
 	if err != nil {
 		return nil, err
 	}
@@ -81,12 +81,12 @@ func fetchSpouseRow(db *sql.DB, id int64) (*Spouse, error) {
 	var s Spouse
 	err := db.QueryRow(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
-		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,'')
+		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,''), COALESCE(burial_place,''), COALESCE(burial_lng,0), COALESCE(burial_lat,0), COALESCE(linked_member_id,0)
 		FROM spouses WHERE id = ?`, id).Scan(&s.ID, &s.MemberID, &s.Surname, &s.GivenName, &s.Name, &s.Type, &s.Family,
 		&s.BirthCalendar, &s.BirthGregorian, &s.BirthLunar, &s.BirthGanzhi, &s.BirthEra,
 		&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra,
 		&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
-		&s.MaritalStatus, &s.SortOrder, &s.SonInLawType)
+		&s.MaritalStatus, &s.SortOrder, &s.SonInLawType, &s.BurialPlace, &s.BurialLng, &s.BurialLat, &s.LinkedMemberID)
 	if err != nil {
 		return nil, err
 	}
@@ -290,12 +290,12 @@ func (h *VersionLogHandler) Rollback(c *gin.Context) {
 		_, err := h.DB.Exec(`UPDATE members SET generation=?, branch=?, branch_id=?, surname=?, given_name=?, name=?, zi=?, hao=?, generation_word=?,
 			rank=?, gender=?, father_id=?, mother_id=?, mother_spouse_id=?, clan_type=?, record_type=?, foster_father_id=?,
 			birth_calendar=?, birth_gregorian=?, birth_lunar=?, birth_ganzhi=?, birth_era=?, death_gregorian=?, death_lunar=?, death_ganzhi=?, death_era=?,
-			lifespan=?, native_place=?, current_place=?, title=?, occupation=?, education=?, biography=?, burial_place=?, portrait=?, married_out=?, former_name=?,
+			lifespan=?, native_place=?, current_place=?, title=?, occupation=?, education=?, biography=?, burial_place=?, burial_lng=?, burial_lat=?, portrait=?, married_out=?, former_name=?,
 			updated_at=CURRENT_TIMESTAMP WHERE id=?`,
 			m.Generation, m.Branch, m.BranchID, m.Surname, m.GivenName, m.Name, m.Zi, m.Hao, m.GenerationWord,
 			m.Rank, m.Gender, m.FatherID, m.MotherID, m.MotherSpouseID, m.ClanType, m.RecordType, m.FosterFatherID,
 			m.BirthCalendar, m.BirthGregorian, m.BirthLunar, m.BirthGanzhi, m.BirthEra, m.DeathGregorian, m.DeathLunar, m.DeathGanzhi, m.DeathEra,
-			m.Lifespan, m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography, m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, entityID)
+			m.Lifespan, m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography, m.BurialPlace, m.BurialLng, m.BurialLat, m.Portrait, m.MarriedOut, m.FormerName, entityID)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -314,11 +314,13 @@ func (h *VersionLogHandler) Rollback(c *gin.Context) {
 		_, err := h.DB.Exec(`UPDATE spouses SET surname=?, given_name=?, name=?, type=?, family=?,
 			birth_calendar=?, birth_gregorian=?, birth_lunar=?, birth_ganzhi=?, birth_era=?,
 			death_gregorian=?, death_lunar=?, death_ganzhi=?, death_era=?, occupation=?, education=?, biography=?, remark=?, portrait=?,
+			burial_place=?, burial_lng=?, burial_lat=?,
 			marital_status=?, sort_order=?, son_in_law_type=?
 			WHERE id=?`,
 			s.Surname, s.GivenName, s.Name, s.Type, s.Family,
 			s.BirthCalendar, s.BirthGregorian, s.BirthLunar, s.BirthGanzhi, s.BirthEra,
 			s.DeathGregorian, s.DeathLunar, s.DeathGanzhi, s.DeathEra, s.Occupation, s.Education, s.Biography, s.Remark, s.Portrait,
+			s.BurialPlace, s.BurialLng, s.BurialLat,
 			normalizeMaritalStatus(s.MaritalStatus), s.SortOrder, normalizeSonInLawType(s.SonInLawType), entityID)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

@@ -392,14 +392,21 @@ func computeChanges(db *sql.DB, entityType, action string, entityID int64, paylo
 		if json.Unmarshal([]byte(payload), &newM) != nil {
 			return nil
 		}
+		var out []FieldChange
 		if action == "create" {
-			return memberCreateChanges(&newM)
+			out = memberCreateChanges(&newM)
+		} else {
+			oldM, _ := fetchMemberRow(db, entityID)
+			if oldM == nil {
+				oldM = &Member{}
+			}
+			out = memberChanges(oldM, &newM)
 		}
-		oldM, _ := fetchMemberRow(db, entityID)
-		if oldM == nil {
-			oldM = &Member{}
+		// 微信采集草稿：补上采集来源 / 采集父母 / 配偶 / 子女等附加项，审核页「查看修改」可见
+		if extra, ok := decodeCollectExtra(payload); ok {
+			out = append(out, collectExtraChanges(extra)...)
 		}
-		return memberChanges(oldM, &newM)
+		return out
 
 	case "spouse":
 		var newS Spouse

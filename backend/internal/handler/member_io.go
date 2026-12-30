@@ -27,12 +27,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
@@ -118,8 +120,14 @@ var ioCols = []ioColumn{
 	{Key: "updated_at", Label: "更新时间", ReadOnly: true},
 	// 嗣祖（孙辈过继给祖辈承嗣）：放在「归属」之前（测试/约定要求「归属」保持最后一列）
 	{Key: "zu_names", Label: "嗣祖", Aliases: []string{"嗣祖姓名"}},
-	// 归属房（兼祧子女归哪一房：指向父亲那条 member_adoptions.id；0/空＝本房）——放在「归属」之前，保持「归属」仍是最后一列
-	{Key: "lineage_adoption_id", Label: "归属房ID", Aliases: []string{"lineage_adoption_id", "归属房", "归房", "归属房id"}},
+	// 归属房（兼祧子女归哪一房：按名字填该子女生父那条过继关系的嗣父/养父/嗣祖姓名，或「本房」；
+	// 也兼容旧版的数字 member_adoptions.id）——沿用原「归属房ID」的列位，保持「归属」仍是最后一列
+	{Key: "lineage_adoption_id", Label: "归属房", Aliases: []string{"归属房ID", "lineage_adoption_id", "归属房", "归房", "归属房id"}},
+	// 字辈派语（表级信息，可选列）：同文件带上派语，导入时写 generation_words；放在「归属」之前
+	{Key: "generation_poem", Label: "字辈派语", Aliases: []string{"派语", "字辈派语表", "generation_poem", "字辈诗"}},
+	// 葬地坐标（与葬地同一实体的 burial_lng/burial_lat；0=未打点）。放在「归属」之前，保持「归属」仍是最后一列
+	{Key: "burial_lng", Label: "葬地经度", Aliases: []string{"burial_lng", "经度", "lng"}},
+	{Key: "burial_lat", Label: "葬地纬度", Aliases: []string{"burial_lat", "纬度", "lat"}},
 	// 归属（兼祧子女归哪一房）：放末尾，兼容旧模板/旧 CSV 的列顺序
 	{Key: "lineage_side", Label: "归属", Aliases: []string{"lineage_side", "生父线", "嗣父线"}},
 }
@@ -142,6 +150,414 @@ func ioColumnAllowed(c ioColumn, role string) bool {
 }
 
 // ---------------------------------------------------------------------------
+// 字辈派语（表级信息，随成员 CSV 一起导入）
+// ---------------------------------------------------------------------------
+
+// generationPoemSpec 「字辈派语」列解析结果。
+// 一列值写法：`派语`（默认总谱、起始第 1 世），或 `支系|起始世代|派语`（前后两段可省）。
+type generationPoemSpec struct {
+	Branch          string   `json:"branch"`
+	StartGeneration int      `json:"start_generation"`
+	Poem            string   `json:"poem"`
+	Chars           []string `json:"chars"`
+	Action          string   `json:"action,omitempty"` // add / update / same（预览用）
+}
+
+// splitPoemChars 把派语拆成单字（忽略标点与空白，与前端口径一致）
+func splitPoemChars(poem string) []string {
+	out := []string{}
+	for _, r := range poem {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		switch r {
+		case '，', '。', '、', '；', ';', ',', '.', '·', '！', '!', '？', '?', '：', ':', '|', '｜':
+			continue
+		}
+		out = append(out, string(r))
+	}
+	return out
+}
+
+// parseGenerationPoemValue 解析「字辈派语」单元格
+func parseGenerationPoemValue(raw string) (generationPoemSpec, bool) {
+	spec := generationPoemSpec{StartGeneration: 1}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return spec, false
+	}
+	poemText := raw
+	if strings.ContainsAny(raw, "|｜") {
+		parts := strings.FieldsFunc(raw, func(r rune) bool { return r == '|' || r == '｜' })
+		if len(parts) > 0 {
+			poemText = parts[len(parts)-1]
+			for _, p := range parts[:len(parts)-1] {
+				p = strings.TrimSpace(p)
+				if p == "" {
+					continue
+				}
+				// 起始世代：1 / 第1世 / 第1代
+				num := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(p, "第"), "起始"), "世")
+				num = strings.TrimSuffix(num, "代")
+				if n, err := strconv.Atoi(strings.TrimSpace(num)); err == nil && n >= 1 {
+					spec.StartGeneration = n
+					continue
+				}
+				if spec.Branch == "" {
+					spec.Branch = p
+				}
+			}
+		}
+	}
+	poemText = strings.TrimSpace(poemText)
+	spec.Chars = splitPoemChars(poemText)
+	if len(spec.Chars) == 0 {
+		return spec, false
+	}
+	spec.Poem = poemText
+	return spec, true
+}
+
+// formatGenerationPoemValue 导出「字辈派语」列：总谱且起始第 1 世时只写诗文
+func formatGenerationPoemValue(branch string, start int, poem string) string {
+	poem = strings.TrimSpace(poem)
+	if poem == "" {
+		return ""
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" && start == 1 {
+		return poem
+	}
+	parts := []string{}
+	if branch != "" {
+		parts = append(parts, branch)
+	}
+	if start != 1 {
+		parts = append(parts, strconv.Itoa(start))
+	}
+	parts = append(parts, poem)
+	return strings.Join(parts, "|")
+}
+
+// collectGenerationPoems 从整表收集「字辈派语」列（表级列，去重；同一支系+起始世代以最后一次出现为准）
+func collectGenerationPoems(rows []*importRow, db *sql.DB) []generationPoemSpec {
+	out := []generationPoemSpec{}
+	for _, r := range rows {
+		v := strings.TrimSpace(r.Raw["generation_poem"])
+		if v == "" {
+			continue
+		}
+		spec, ok := parseGenerationPoemValue(v)
+		if !ok {
+			continue
+		}
+		replaced := false
+		for i := range out {
+			if out[i].Branch == spec.Branch && out[i].StartGeneration == spec.StartGeneration {
+				out[i] = spec
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			out = append(out, spec)
+		}
+	}
+	for i := range out {
+		out[i].Action = generationPoemAction(db, out[i])
+	}
+	return out
+}
+
+// generationPoemAction 预览用：这条派语将新增 / 更新 / 已一致
+func generationPoemAction(db *sql.DB, spec generationPoemSpec) string {
+	var poem, words string
+	err := db.QueryRow(`SELECT COALESCE(poem,''), COALESCE(words_array,'') FROM generation_words
+		WHERE COALESCE(branch,'')=? AND COALESCE(start_generation,1)=? ORDER BY id LIMIT 1`,
+		spec.Branch, spec.StartGeneration).Scan(&poem, &words)
+	if err != nil {
+		return "add"
+	}
+	existing := parseWordsArray(words)
+	if len(existing) == 0 {
+		existing = splitPoemChars(poem)
+	}
+	if strings.Join(existing, "") == strings.Join(spec.Chars, "") {
+		return "same"
+	}
+	return "update"
+}
+
+// applyGenerationPoemsTx 把派语写进 generation_words（幂等：同支系+起始世代已有则更新，没有则新增）
+func applyGenerationPoemsTx(tx *sql.Tx, specs []generationPoemSpec, res *importApplyResult) error {
+	for _, spec := range specs {
+		wordsJSON, _ := json.Marshal(spec.Chars)
+		var id int64
+		var poem, words string
+		err := tx.QueryRow(`SELECT id, COALESCE(poem,''), COALESCE(words_array,'') FROM generation_words
+			WHERE COALESCE(branch,'')=? AND COALESCE(start_generation,1)=? ORDER BY id LIMIT 1`,
+			spec.Branch, spec.StartGeneration).Scan(&id, &poem, &words)
+		if err == sql.ErrNoRows {
+			if _, err := tx.Exec(`INSERT INTO generation_words (branch, poem, words_array, start_generation) VALUES (?,?,?,?)`,
+				spec.Branch, spec.Poem, string(wordsJSON), spec.StartGeneration); err != nil {
+				return err
+			}
+			res.GenerationPoemAdded++
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		existing := parseWordsArray(words)
+		if len(existing) == 0 {
+			existing = splitPoemChars(poem)
+		}
+		if strings.Join(existing, "") == strings.Join(spec.Chars, "") && strings.TrimSpace(poem) == strings.TrimSpace(spec.Poem) {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE generation_words SET poem=?, words_array=? WHERE id=?`,
+			spec.Poem, string(wordsJSON), id); err != nil {
+			return err
+		}
+		res.GenerationPoemUpdated++
+	}
+	return nil
+}
+
+// generationPoemSummary 预览/结果摘要文案
+func (a *importAnalysis) generationPoemSummary() string {
+	if len(a.GenerationPoems) == 0 {
+		return ""
+	}
+	parts := []string{}
+	for _, p := range a.GenerationPoems {
+		branch := strings.TrimSpace(p.Branch)
+		if branch == "" {
+			branch = "总谱"
+		}
+		action := "将新增"
+		switch p.Action {
+		case "update":
+			action = "将更新"
+		case "same":
+			action = "已一致"
+		}
+		parts = append(parts, fmt.Sprintf("%s 起始第 %d 世 %d 字「%s」→ %s", branch, p.StartGeneration, len(p.Chars), p.Poem, action))
+	}
+	return "字辈派语：" + strings.Join(parts, "；")
+}
+
+// associationSummary 同批解析摘要（生母→父亲配偶 / 归属房按名字）
+func (a *importAnalysis) associationSummary() string {
+	parts := []string{}
+	if a.MotherSpouseRows > 0 {
+		parts = append(parts, fmt.Sprintf("生母指向生父配偶 %d 行", a.MotherSpouseRows))
+	}
+	if a.LineageRoomRows > 0 {
+		parts = append(parts, fmt.Sprintf("归属房按名字/按房 %d 行", a.LineageRoomRows))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "同批解析：" + strings.Join(parts, "；") + "。"
+}
+
+// generationPoemLabelFor 选成员适用的派语：支系精确匹配优先，其次总谱；都无则空
+func generationPoemLabelFor(rows []genWordRow, branchNames ...string) string {
+	try := func(branch string) (string, bool) {
+		for _, g := range rows {
+			gb := strings.TrimSpace(g.Branch)
+			if branch == "" {
+				if gb != "" {
+					continue
+				}
+			} else if gb != branch {
+				continue
+			}
+			if strings.TrimSpace(g.Poem) == "" && len(parseWordsArray(g.WordsArray)) == 0 {
+				continue
+			}
+			poem := g.Poem
+			if strings.TrimSpace(poem) == "" {
+				poem = strings.Join(parseWordsArray(g.WordsArray), "")
+			}
+			return formatGenerationPoemValue(gb, g.StartGeneration, poem), true
+		}
+		return "", false
+	}
+	for _, b := range branchNames {
+		if b = strings.TrimSpace(b); b == "" {
+			continue
+		}
+		if v, ok := try(b); ok {
+			return v
+		}
+	}
+	if v, ok := try(""); ok {
+		return v
+	}
+	return ""
+}
+
+// ---------------------------------------------------------------------------
+// 兼祧「归属房」按名字导出/解析
+// ---------------------------------------------------------------------------
+
+// adoptionRoomBaseName 一条过继关系里「那一房」的名字：本谱父姓名，否则谱外文本
+func adoptionRoomBaseName(fatherName, fatherText string) string {
+	if strings.TrimSpace(fatherName) != "" {
+		return strings.TrimSpace(fatherName)
+	}
+	return strings.TrimSpace(fatherText)
+}
+
+// loadAdoptionRoomLabels member_adoptions.id → 「归属房」名字
+// （该成员父亲的过继关系：被嗣/养/嗣祖者姓名；同父下重名时按顺序加 #2/#3 区分）
+func loadAdoptionRoomLabels(db *sql.DB) map[int64]string {
+	out := map[int64]string{}
+	rows, err := db.Query(`SELECT a.id, a.member_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.kind,'嗣父')
+		FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id
+		ORDER BY a.member_id, a.sort_order, a.id`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	type roomRow struct {
+		id, mid int64
+		base    string
+	}
+	type memberGroup struct {
+		mid  int64
+		rows []roomRow
+	}
+	groups := []memberGroup{}
+	for rows.Next() {
+		var id, mid int64
+		var fatherName, fatherText, kind string
+		if err := rows.Scan(&id, &mid, &fatherName, &fatherText, &kind); err != nil {
+			continue
+		}
+		base := adoptionRoomBaseName(fatherName, fatherText)
+		if base == "" {
+			base = strings.TrimSpace(kind)
+		}
+		if len(groups) == 0 || groups[len(groups)-1].mid != mid {
+			groups = append(groups, memberGroup{mid: mid})
+		}
+		groups[len(groups)-1].rows = append(groups[len(groups)-1].rows, roomRow{id: id, mid: mid, base: base})
+	}
+	for _, g := range groups {
+		total := map[string]int{}
+		for _, r := range g.rows {
+			total[r.base]++
+		}
+		seen := map[string]int{}
+		for _, r := range g.rows {
+			if total[r.base] > 1 {
+				seen[r.base]++
+				out[r.id] = fmt.Sprintf("%s#%d", r.base, seen[r.base])
+			} else {
+				out[r.id] = r.base
+			}
+		}
+	}
+	return out
+}
+
+// lineageRoomTarget 一条候选「归属房」：名字 + （可能已知的）member_adoptions.id
+type lineageRoomTarget struct {
+	Label      string
+	AdoptionID int64 // 0 = 同批尚未插入，落库后再按名字解析
+	Kind       string
+}
+
+// lineageRoomOrdinals 给同一批目标里的重名加 #N 序号（与导出同口径）
+func lineageRoomOrdinals(targets []lineageRoomTarget) []lineageRoomTarget {
+	total := map[string]int{}
+	for _, t := range targets {
+		total[t.Label]++
+	}
+	seen := map[string]int{}
+	out := make([]lineageRoomTarget, len(targets))
+	for i, t := range targets {
+		if total[t.Label] > 1 {
+			seen[t.Label]++
+			t.Label = fmt.Sprintf("%s#%d", t.Label, seen[t.Label])
+		}
+		out[i] = t
+	}
+	return out
+}
+
+// splitLineageRoomQuery 拆「姓名#N」里的序号（N 为同父下第几个重名）
+func splitLineageRoomQuery(v string) (name string, ordinal int) {
+	v = strings.TrimSpace(v)
+	name = v
+	if i := strings.LastIndexAny(v, "#＃"); i > 0 {
+		if n, err := strconv.Atoi(strings.TrimSpace(v[i+len("#"):])); err == nil && n > 0 {
+			return strings.TrimSpace(v[:i]), n
+		}
+	}
+	return name, 0
+}
+
+// adoptionRoomTargetsTx 事务内读某成员（=子女的生父）的全部过继关系候选
+func adoptionRoomTargetsTx(tx *sql.Tx, memberID int64) ([]lineageRoomTarget, error) {
+	rows, err := tx.Query(`SELECT a.id, COALESCE(m.name,''), COALESCE(a.father_text,''), COALESCE(a.kind,'嗣父')
+		FROM member_adoptions a LEFT JOIN members m ON m.id = a.father_id
+		WHERE a.member_id=? ORDER BY a.sort_order, a.id`, memberID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	targets := []lineageRoomTarget{}
+	for rows.Next() {
+		var id int64
+		var fatherName, fatherText, kind string
+		if err := rows.Scan(&id, &fatherName, &fatherText, &kind); err != nil {
+			continue
+		}
+		label := adoptionRoomBaseName(fatherName, fatherText)
+		if label == "" {
+			label = strings.TrimSpace(kind)
+		}
+		targets = append(targets, lineageRoomTarget{Label: label, AdoptionID: id, Kind: kind})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return lineageRoomOrdinals(targets), nil
+}
+
+// matchLineageRoom 在候选里按名字（+可选 #N）唯一匹配；ambiguous=同名多个又没写 #N
+func matchLineageRoom(targets []lineageRoomTarget, raw string) (hit lineageRoomTarget, ok, ambiguous bool) {
+	name, ordinal := splitLineageRoomQuery(raw)
+	if name == "" {
+		return hit, false, false
+	}
+	matches := []lineageRoomTarget{}
+	for _, t := range targets {
+		base, _ := splitLineageRoomQuery(t.Label)
+		if base == name || t.Label == raw {
+			matches = append(matches, t)
+		}
+	}
+	if len(matches) == 0 {
+		return hit, false, false
+	}
+	if ordinal > 0 {
+		if ordinal <= len(matches) {
+			return matches[ordinal-1], true, false
+		}
+		return hit, false, false
+	}
+	if len(matches) == 1 {
+		return matches[0], true, false
+	}
+	return hit, false, true
+}
+
+// ---------------------------------------------------------------------------
 // 导出
 // ---------------------------------------------------------------------------
 
@@ -160,6 +576,10 @@ type exportMember struct {
 	SpouseType       string
 	ChildrenCount    int
 	Adoptions        []Adoption
+	// LineageRoomLabel 「归属房」按名字导出：lineage_adoption_id → 父亲那条过继关系的被嗣/养/嗣祖者姓名（同名加 #N）
+	LineageRoomLabel string
+	// GenerationPoemLabel 「字辈派语」按成员支系选出的派语（如「德泽…」或「支系|起始世代|派语」）
+	GenerationPoemLabel string
 }
 
 // Export 导出成员档案（xlsx / csv）
@@ -300,6 +720,7 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 		COALESCE(m.death_gregorian,''), COALESCE(m.death_lunar,''), COALESCE(m.death_ganzhi,''), COALESCE(m.death_era,''),
 		COALESCE(m.lifespan,0), COALESCE(m.native_place,''), COALESCE(m.current_place,''), COALESCE(m.title,''),
 		COALESCE(m.occupation,''), COALESCE(m.education,''), COALESCE(m.biography,''), COALESCE(m.burial_place,''),
+		COALESCE(m.burial_lng,0), COALESCE(m.burial_lat,0),
 		COALESCE(m.portrait,''), COALESCE(m.married_out,''), COALESCE(m.former_name,''), COALESCE(m.phone,''),
 		COALESCE(m.no_heir,0), COALESCE(m.lost_contact,0),
 		COALESCE(m.dna_haploid,''), COALESCE(m.dna_diploid,''), COALESCE(m.dna_mito,''),
@@ -349,7 +770,7 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 			&m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
 			&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.Lifespan,
 			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography,
-			&m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone,
+			&m.BurialPlace, &m.BurialLng, &m.BurialLat, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone,
 			&m.NoHeir, &m.LostContact, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito,
 			&m.CreatedAt, &m.UpdatedAt, &m.LineageSide, &m.LineageAdoptionID); err != nil {
 			return nil, err
@@ -379,14 +800,20 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 		lite = all
 	}
 	// 过继/收养关系（嗣父、养父、嗣祖）→ 导出的「嗣父」「养父」「嗣祖」三列
-	if ars, err := h.DB.Query(`SELECT a.id, a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.mother_id,0), COALESCE(mo.name,''), COALESCE(a.kind,'嗣父')
-		FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id LEFT JOIN members mo ON mo.id = a.mother_id
+	if ars, err := h.DB.Query(`SELECT a.id, a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''),
+		CASE WHEN mo.id IS NOT NULL THEN COALESCE(a.mother_id,0) ELSE 0 END,
+		CASE WHEN ms.id IS NOT NULL THEN COALESCE(a.mother_spouse_id,0) WHEN msb.id IS NOT NULL AND mo.id IS NULL THEN COALESCE(a.mother_id,0) ELSE 0 END,
+		COALESCE(NULLIF(ms.name,''), mo.name, msb.name, ''), COALESCE(a.kind,'嗣父')
+		FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id
+		LEFT JOIN members mo ON mo.id = a.mother_id AND mo.gender = 2
+		LEFT JOIN spouses ms ON ms.id = a.mother_spouse_id AND ms.member_id = a.father_id
+		LEFT JOIN spouses msb ON msb.id = a.mother_id AND msb.member_id = a.father_id
 		ORDER BY a.member_id, a.sort_order, a.id`); err == nil {
 		adoptByMember := map[int64][]Adoption{}
 		for ars.Next() {
 			var mid int64
 			var a Adoption
-			if ars.Scan(&a.ID, &mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherName, &a.Kind) == nil {
+			if ars.Scan(&a.ID, &mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherSpouseID, &a.MotherName, &a.Kind) == nil {
 				markAdoptionReadFields(mid, &a)
 				adoptByMember[mid] = append(adoptByMember[mid], a)
 			}
@@ -396,6 +823,11 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 			out[i].Adoptions = adoptByMember[out[i].ID]
 		}
 	}
+	// 归属房（按名字）：lineage_adoption_id 指向该成员父亲的一条 member_adoptions，
+	// 导出成被嗣/养/嗣祖者姓名；同父重名时加 #N 区分。
+	roomLabels := loadAdoptionRoomLabels(h.DB)
+	// 字辈派语：按成员支系选一条派语（支系精确匹配优先，其次总谱）
+	genWordRows := loadGenWordRows(h.DB)
 	spouses := map[int64][]string{}
 	spouseTypes := map[int64][]string{}
 	spouseByID := map[int64]string{}
@@ -437,6 +869,10 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 		m.SpouseName = strings.Join(spouses[m.ID], "、")
 		m.SpouseType = strings.Join(spouseTypes[m.ID], "、")
 		m.ChildrenCount = children[m.ID]
+		if m.LineageAdoptionID > 0 {
+			m.LineageRoomLabel = roomLabels[m.LineageAdoptionID]
+		}
+		m.GenerationPoemLabel = generationPoemLabelFor(genWordRows, m.BranchName, m.Branch)
 	}
 	return out, nil
 }
@@ -569,6 +1005,10 @@ func exportCell(m exportMember, key string) string {
 		return m.Biography
 	case "burial_place":
 		return m.BurialPlace
+	case "burial_lng":
+		return formatImportCoord(m.BurialLng)
+	case "burial_lat":
+		return formatImportCoord(m.BurialLat)
 	case "former_name":
 		return m.FormerName
 	case "married_out":
@@ -599,9 +1039,19 @@ func exportCell(m exportMember, key string) string {
 		return m.LineageSide
 	case "lineage_adoption_id":
 		if m.LineageAdoptionID > 0 {
+			if m.LineageRoomLabel != "" {
+				return m.LineageRoomLabel
+			}
+			// 指向的行已不存在（历史脏数据）：退回数字 id，至少往返不丢
 			return strconv.FormatInt(m.LineageAdoptionID, 10)
 		}
+		// 0 = 本房：只给「归属=生父」的兼祧子女显式写「本房」，普通成员留空
+		if strings.TrimSpace(m.LineageSide) == "生父" {
+			return "本房"
+		}
 		return ""
+	case "generation_poem":
+		return m.GenerationPoemLabel
 	case "dna_haploid":
 		return m.DNAHaploid
 	case "dna_diploid":
@@ -643,11 +1093,13 @@ func (h *MemberIOHandler) Template(c *gin.Context) {
 		{"出生/去世日期(农历)", "农历文本原样保留（如「一九五〇年七月初一」）。"},
 		{"出生历法", "填「公历」或「农历」，留空默认公历。"},
 		{"生父ID / 生父姓名", "二选一：ID 最准确；用姓名时按「姓名 + 生父之父姓名」区分同名。"},
-		{"生母ID / 生母姓名", "可填女性成员；若填的是生父的配偶（不在成员表中），会自动关联为生母（配偶）。"},
+		{"生母ID / 生母姓名", "可填女性成员；也可以填生父的配偶姓名（同文件里该父亲的「配偶」列有这个名字即可，同批还没入库也能关联，导入后自动指向该配偶）；填的是库里已有配偶同样自动关联为生母（配偶）。"},
 		{"配偶 / 配偶类型", "配偶姓名多个用「、」分隔；类型可填 正配/继配/侧室。类型列留空 = 全部按正配导入；类型也可用「、」逐个对应（如 正配、继配）；只填一个类型 = 全部套用该类型；类型项数与配偶数对不上会警告并回退默认正配（不阻断导入）。导入不会因多个正配触发「配偶关系异常」。"},
+		{"葬地经度 / 葬地纬度", "可选（葬地打点坐标）：经度 -180~180、纬度 -90~90，均不得为 0，须成对填写；留空 = 保持原值（导入是「留空不清空」口径）。"},
 		{"无嗣 / 失联", "填「是」或「否」。"},
-		{"归属", "兼容旧写法：兼祧子女归「生父（本房）」或「嗣父」；留空 = 不设置（更新时保留原值）。"},
-		{"归属房ID", "兼祧子女按房归属：填该子女父亲那条 member_adoptions.id（导出时会带上）；0/留空 = 本房；更新时留空保留原值。跨库导入请填目标库的关系 id，或留空改用「归属」兼容映射。"},
+		{"归属", "兼祧子女归「生父（本房）」或「嗣父」；留空 = 不设置（更新时保留原值）。"},
+		{"归属房", "兼祧子女按房归属：填该子女父亲那条过继关系的被嗣/养/嗣祖者姓名（如「李瑞祥」；同父重名写「李瑞祥#2」），或填「本房」；也兼容旧的数字 member_adoptions.id 写法。留空 = 不设置（更新时保留原值）；对不上会警告并忽略该列。"},
+		{"字辈派语", "可选（表级信息，整列取同一值即可）：填派语如「德泽绵长光耀宗邦诗书继世忠孝传家」，导入时写入「字辈管理」（起始第 1 世、总谱）；要指定支系/起始世代写「支系|起始世代|派语」（前后可省，如「1|德泽…」）。同一起始世代以本次导入为准，重复导入不会产生重复派语。"},
 		{"导入语义", "更新时：单元格留空 = 保持库中原值；只有填了值才会覆盖。"},
 		{"只读列", "享年、干支、子女数、头像、创建/更新时间、DNA 等列只用于导出查看，导入时忽略。"},
 	}
@@ -721,8 +1173,18 @@ type importRow struct {
 	FatherID       int64
 	MotherID       int64
 	MotherSpouseID int64
-	FatherPending  *importRow
-	MotherPending  *importRow
+	// MotherSpouseName 生母写的是生父的配偶姓名（同批/待落库后按「父亲 + 姓名」关联 spouses.id）
+	MotherSpouseName string
+	// LineageRoomName 归属房按名字指定（该子女生父那条过继关系的嗣父/养父/嗣祖姓名；落库后解析成 member_adoptions.id）
+	LineageRoomName string
+	// LineageRoomGiven 文件里给了「归属房」列（本房/数字/名字都算）
+	LineageRoomGiven bool
+	// LineageSideDerived 「归属」是根据归属房自动派生出来的（归属房解析失败时要一并撤掉）
+	LineageSideDerived bool
+	// PoemSpecs 本次文件带来的字辈派语（用于空库首次导入时的字辈检测）
+	PoemSpecs     []generationPoemSpec
+	FatherPending *importRow
+	MotherPending *importRow
 
 	SpouseNames []string
 	SpouseTypes []string
@@ -770,6 +1232,12 @@ type importAnalysis struct {
 	CompoundCandidates []compoundCandidate
 	CompoundMode       string
 	CompoundApplied    int
+
+	// 字辈派语（表级列）：本次文件带来的派语，导入时写入 generation_words
+	GenerationPoems []generationPoemSpec
+	// 生母按同批生父配偶关联的行数 / 归属房按名字解析的行数（预览摘要用）
+	MotherSpouseRows int
+	LineageRoomRows  int
 }
 
 type importRowView struct {
@@ -784,8 +1252,10 @@ type importRowView struct {
 	Branch            string   `json:"branch"`
 	LineageSide       string   `json:"lineage_side"`
 	LineageAdoptionID int64    `json:"lineage_adoption_id"`
+	LineageRoom       string   `json:"lineage_room,omitempty"`
 	Father            string   `json:"father"`
 	Mother            string   `json:"mother"`
+	MotherSpouse      bool     `json:"mother_spouse,omitempty"`
 	Reasons           []string `json:"reasons,omitempty"`
 	Warnings          []string `json:"warnings,omitempty"`
 	Changes           []string `json:"changes,omitempty"`
@@ -811,8 +1281,16 @@ func (r *importRow) view() importRowView {
 		mother = r.MotherPending.Name + "（本表新增）"
 	} else if r.MotherID > 0 {
 		mother = "ID:" + strconv.FormatInt(r.MotherID, 10)
+	} else if r.MotherSpouseName != "" {
+		mother = r.MotherSpouseName + "（生父配偶·同批关联）"
 	} else if r.MotherSpouseID > 0 {
 		mother = "配偶ID:" + strconv.FormatInt(r.MotherSpouseID, 10)
+	}
+	room := r.LineageRoomName
+	if room == "" {
+		if v := strings.TrimSpace(r.Raw["lineage_adoption_id"]); v != "" && v != "0" {
+			room = v
+		}
 	}
 	return importRowView{
 		RowNo: r.RowNo, Action: r.Action, MemberID: r.MemberID, Name: r.Name,
@@ -823,8 +1301,10 @@ func (r *importRow) view() importRowView {
 			n, _ := strconv.ParseInt(strings.TrimSpace(r.Raw["lineage_adoption_id"]), 10, 64)
 			return n
 		}(),
-		Father: father, Mother: mother,
-		Reasons: r.Reasons, Warnings: r.Warns, Changes: r.Changes, SpouseAdd: r.SpouseAdd,
+		LineageRoom: room,
+		Father:      father, Mother: mother,
+		MotherSpouse: r.MotherSpouseName != "" || r.MotherSpouseID > 0,
+		Reasons:      r.Reasons, Warnings: r.Warns, Changes: r.Changes, SpouseAdd: r.SpouseAdd,
 		SpouseSummary: r.SpouseSummary,
 	}
 }
@@ -869,10 +1349,13 @@ func (h *MemberIOHandler) Preview(c *gin.Context) {
 			"total": a.Total, "valid": a.Valid, "invalid": a.Invalid,
 			"create": a.Create, "update": a.Update, "skip": a.Skip, "spouse_add": a.SpouseAdd,
 		},
-		"rows":           views,
-		"warnings":       a.Warnings(),
-		"spouse_summary": a.SpouseSummary,
-		"spouse_rows":    a.SpouseRows,
+		"rows":                    views,
+		"warnings":                a.Warnings(),
+		"spouse_summary":          a.SpouseSummary,
+		"spouse_rows":             a.SpouseRows,
+		"generation_poems":        a.GenerationPoems,
+		"generation_poem_summary": a.generationPoemSummary(),
+		"association_summary":     a.associationSummary(),
 	})
 }
 
@@ -903,6 +1386,9 @@ func (h *MemberIOHandler) Import(c *gin.Context) {
 			"spouse_summary": a.SpouseSummary,
 			"spouse_rows":    a.SpouseRows,
 			"warnings":       a.Warnings(),
+			// 校验全失败时也把表级信息带上，方便前端展示/排错（不写库）
+			"generation_poem_summary": a.generationPoemSummary(),
+			"association_summary":     a.associationSummary(),
 		})
 		return
 	}
@@ -924,6 +1410,7 @@ func (h *MemberIOHandler) Import(c *gin.Context) {
 			"warnings":       a.Warnings(),
 			"stats": gin.H{"total": a.Total, "valid": a.Valid, "invalid": a.Invalid,
 				"create": a.Create, "update": a.Update, "skip": a.Skip},
+			"result_summary": importResultSummary(res),
 		})
 		return
 	}
@@ -939,6 +1426,14 @@ func (h *MemberIOHandler) Import(c *gin.Context) {
 		"warnings":       a.Warnings(),
 		"stats": gin.H{"total": a.Total, "valid": a.Valid, "invalid": a.Invalid,
 			"create": a.Create, "update": a.Update, "skip": a.Skip},
+		"generation_poems":        a.GenerationPoems,
+		"generation_poem_summary": a.generationPoemSummary(),
+		"association_summary":     a.associationSummary(),
+		"result_summary":          importResultSummary(res),
+		"generation_poem_added":   res.GenerationPoemAdded,
+		"generation_poem_updated": res.GenerationPoemUpdated,
+		"mother_spouse_linked":    res.MotherSpouseLinked,
+		"lineage_rooms_resolved":  res.LineageRoomsResolved,
 	})
 }
 
@@ -991,6 +1486,26 @@ type importApplyResult struct {
 	CreatedIDs    []int64
 	UpdatedIDs    []int64
 	ApplyFailures []applyFailure
+	// 字辈派语写入 / 生母（生父配偶）回填 / 归属房按名字解析 的落库计数
+	GenerationPoemAdded   int
+	GenerationPoemUpdated int
+	MotherSpouseLinked    int
+	LineageRoomsResolved  int
+}
+
+// importResultSummary 导入结果里「字辈派语 / 生母配偶回填 / 归属房解析」的落库摘要
+func importResultSummary(res *importApplyResult) string {
+	parts := []string{}
+	if res.GenerationPoemAdded > 0 || res.GenerationPoemUpdated > 0 {
+		parts = append(parts, fmt.Sprintf("字辈派语：新增 %d 组、更新 %d 组", res.GenerationPoemAdded, res.GenerationPoemUpdated))
+	}
+	if res.MotherSpouseLinked > 0 {
+		parts = append(parts, fmt.Sprintf("生母→生父配偶关联 %d 行", res.MotherSpouseLinked))
+	}
+	if res.LineageRoomsResolved > 0 {
+		parts = append(parts, fmt.Sprintf("归属房按名字解析 %d 行", res.LineageRoomsResolved))
+	}
+	return strings.Join(parts, "；")
 }
 
 func failureViews(rows []*importRow, applyFails []applyFailure) []importRowView {
@@ -1149,6 +1664,14 @@ func (h *MemberIOHandler) analyzeTable(table [][]string, c *gin.Context) (*impor
 	}
 	a.Total = len(a.Rows)
 
+	// 字辈派语（表级列，可选）：整列去重后解析，成员的 generation_word 为空时也会拿它来检测
+	a.GenerationPoems = collectGenerationPoems(a.Rows, h.DB)
+	if len(a.GenerationPoems) > 0 {
+		for _, r := range a.Rows {
+			r.PoemSpecs = a.GenerationPoems
+		}
+	}
+
 	// 基础校验
 	seenID := map[int64]int{}
 	for _, r := range a.Rows {
@@ -1227,12 +1750,32 @@ func (h *MemberIOHandler) analyzeTable(table [][]string, c *gin.Context) (*impor
 		if r.Action == "error" {
 			continue
 		}
-		h.resolveParents(r, all, byName, pendingByName)
+		h.resolveParents(r, all, byName, pendingByName, a.Rows)
 		if r.FatherPending != nil {
 			pendingChildren[r.FatherPending] = append(pendingChildren[r.FatherPending], r)
 		}
 		if r.MotherPending != nil {
 			pendingChildren[r.MotherPending] = append(pendingChildren[r.MotherPending], r)
+		}
+	}
+
+	// 归属房（兼祧按房）：按名字解析到生父那条过继关系；同批新增的等落库后再解析
+	for _, r := range a.Rows {
+		if r.Action == "error" {
+			continue
+		}
+		h.resolveLineageRoomAtAnalyze(r, all, a.Rows)
+	}
+	// 摘要计数：生母走「生父配偶」的行数、归属房给了值的行数
+	for _, r := range a.Rows {
+		if r.Action == "error" {
+			continue
+		}
+		if r.MotherSpouseName != "" || r.MotherSpouseID > 0 {
+			a.MotherSpouseRows++
+		}
+		if r.LineageRoomName != "" || (r.Raw["lineage_adoption_id"] != "" && r.Raw["lineage_adoption_id"] != "0") {
+			a.LineageRoomRows++
 		}
 	}
 
@@ -1685,18 +2228,52 @@ func (h *MemberIOHandler) validateBasics(r *importRow, seenID map[int64]int) {
 			r.Raw["lineage_side"] = ""
 		}
 	}
-	// 归属房ID（兼祧子女按房归属，指向父亲 member_adoptions.id）：0＝本房；非法值忽略并警告
+	// 归属房（兼祧子女按房归属）：按名字（该子女生父那条过继关系的嗣父/养父/嗣祖姓名）、
+	// 「本房」或旧的数字 member_adoptions.id；名字留到 resolveLineageRoomAtAnalyze 解析。
 	if v := strings.TrimSpace(r.Raw["lineage_adoption_id"]); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err != nil || n < 0 {
-			r.Warns = append(r.Warns, fmt.Sprintf("归属房ID「%s」无法识别（只能填数字：0=本房，或 member_adoptions 的 id），该列已忽略", v))
-			r.Raw["lineage_adoption_id"] = ""
-		} else {
-			r.Raw["lineage_adoption_id"] = strconv.FormatInt(n, 10)
+		r.LineageRoomGiven = true
+		switch {
+		case v == "本房" || v == "本房（生父）" || v == "生父房":
+			r.Raw["lineage_adoption_id"] = "0"
+		default:
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+				if n < 0 {
+					r.Warns = append(r.Warns, fmt.Sprintf("归属房「%s」无效（数字 id 不能为负；也可填生父那条过继关系的姓名或「本房」），该列已忽略", v))
+					r.Raw["lineage_adoption_id"] = ""
+				} else {
+					r.Raw["lineage_adoption_id"] = strconv.FormatInt(n, 10)
+				}
+			} else {
+				r.LineageRoomName = v
+				r.Raw["lineage_adoption_id"] = ""
+			}
 		}
 	}
-	// 只填了归属房ID、没填「归属」：按房号派生兼容字段（>0 = 嗣父线）
-	if strings.TrimSpace(r.Raw["lineage_side"]) == "" && strings.TrimSpace(r.Raw["lineage_adoption_id"]) != "" && r.Raw["lineage_adoption_id"] != "0" {
-		r.Raw["lineage_side"] = "嗣父"
+	// 葬地坐标：非法/越界/0 只忽略该列并记警告，不把整行判废（与其它列同口径）
+	for _, spec := range []struct {
+		key, label string
+		limit      float64
+	}{
+		{"burial_lng", "葬地经度", 180},
+		{"burial_lat", "葬地纬度", 90},
+	} {
+		v := strings.TrimSpace(r.Raw[spec.key])
+		if v == "" {
+			continue
+		}
+		if f, ok := parseImportCoord(v, spec.limit); ok {
+			r.Raw[spec.key] = strconv.FormatFloat(f, 'f', -1, 64)
+		} else {
+			r.Warns = append(r.Warns, fmt.Sprintf("%s「%s」不合法（经度 ±180 / 纬度 ±90，不得为 0），该列已忽略", spec.label, v))
+			r.Raw[spec.key] = ""
+		}
+	}
+	// 只填了归属房（非本房）、没填「归属」：派生兼容字段（>0 或按名字 = 嗣父线）
+	if strings.TrimSpace(r.Raw["lineage_side"]) == "" {
+		if v := strings.TrimSpace(r.Raw["lineage_adoption_id"]); (v != "" && v != "0") || r.LineageRoomName != "" {
+			r.Raw["lineage_side"] = "嗣父"
+			r.LineageSideDerived = true
+		}
 	}
 	if r.Action == "" {
 		r.Action = "pending"
@@ -1799,6 +2376,23 @@ func normalizeImportDate(s string) (string, bool) {
 	return "", false
 }
 
+// parseImportCoord 解析导入的葬地坐标：经度 ±180 / 纬度 ±90，不得为 0；保留 6 位小数。
+func parseImportCoord(s string, limit float64) (float64, bool) {
+	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v == 0 || math.Abs(v) > limit {
+		return 0, false
+	}
+	return math.Round(v*1e6) / 1e6, true
+}
+
+// formatImportCoord 导出用的坐标文本：6 位小数、去掉末尾 0；0=未打点 → 空。
+func formatImportCoord(v float64) string {
+	if v == 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return ""
+	}
+	return strconv.FormatFloat(math.Round(v*1e6)/1e6, 'f', -1, 64)
+}
+
 func parseImportBool(s string) (bool, bool) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "是", "1", "true", "y", "yes", "有", "无嗣", "失联", "存殁未详":
@@ -1810,7 +2404,12 @@ func parseImportBool(s string) (bool, bool) {
 }
 
 // resolveParents 解析生父/生母引用（DB 或本表待插入行）
-func (h *MemberIOHandler) resolveParents(r *importRow, all map[int64]*memberLite, byName map[string][]*memberLite, pendingByName map[string][]*importRow) {
+//
+// 生母解析顺序（2026-12-29 起，支持一份 CSV 一次导入）：
+//  1. 生母是本谱女性成员（库里或本表待插入）；
+//  2. 生母是生父的配偶——库里已有的配偶，或本次文件里生父那一行的「配偶」列
+//     （同批还没入库）→ 记为「待关联的配偶」，导入后按「父亲 + 姓名」回填 mother_spouse_id。
+func (h *MemberIOHandler) resolveParents(r *importRow, all map[int64]*memberLite, byName map[string][]*memberLite, pendingByName map[string][]*importRow, pendingRows []*importRow) {
 	// 生父
 	if v := r.Raw["father_id"]; v != "" {
 		id, err := strconv.ParseInt(v, 10, 64)
@@ -1853,16 +2452,149 @@ func (h *MemberIOHandler) resolveParents(r *importRow, all map[int64]*memberLite
 		if id := findMemberIDByName(all, byName, name, grand, r.MemberID); id > 0 {
 			r.MotherID = id
 		} else if r.FatherID > 0 && h.spouseIDOf(r.FatherID, name) > 0 {
-			// 生母记在生父的配偶里（未建成员档案）
+			// 生母记在生父的配偶里（库里已有，未建成员档案）
 			r.MotherSpouseID = h.spouseIDOf(r.FatherID, name)
 		} else if cands := findPendingRows(pendingByName[name], r, grand, all); len(cands) == 1 {
 			r.MotherPending = cands[0]
 		} else if len(cands) > 1 {
 			r.fail("生母「" + name + "」在本表中有多人同名，请填写「生母之父姓名」区分")
+		} else if h.matchesBatchFatherSpouse(r, name, pendingRows) {
+			// 同批：生母是生父（本表或本表更新的行）「配偶」列里的名字 → 导入后回填 mother_spouse_id
+			r.MotherSpouseName = name
 		} else {
-			r.fail("生母不存在：" + name + "（可填生母ID，或先导入母辈）")
+			r.fail("生母不存在：" + name + "（可填生母ID、填生父的配偶姓名，或先导入母辈）")
 		}
 	}
+}
+
+// matchesBatchFatherSpouse 生母姓名是否能匹配到「同批生父那一行的配偶」
+func (h *MemberIOHandler) matchesBatchFatherSpouse(r *importRow, motherName string, pendingRows []*importRow) bool {
+	if r.FatherPending != nil {
+		return importRowHasSpouseName(r.FatherPending, motherName)
+	}
+	if r.FatherID <= 0 {
+		return false
+	}
+	// 生父已在库里：看看本次文件里有没有针对这个父亲的更新行，往他的配偶里加了这个人
+	for _, row := range pendingRows {
+		if row == r || row.Action == "error" {
+			continue
+		}
+		if row.MemberID != r.FatherID {
+			continue
+		}
+		if importRowHasSpouseName(row, motherName) {
+			return true
+		}
+	}
+	return false
+}
+
+// importRowHasSpouseName 这一行的「配偶」列里是否有该姓名
+func importRowHasSpouseName(r *importRow, name string) bool {
+	if r == nil || strings.TrimSpace(name) == "" {
+		return false
+	}
+	for _, n := range parseSpouseRefsEx(r.Raw["spouse_name"], r.Raw["spouse_type"]).Names {
+		if strings.TrimSpace(n) == strings.TrimSpace(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveLineageRoomAtAnalyze 把「归属房」按名字解析到该子女生父的过继关系：
+//   - 目标关系在库里（含本次更新后仍复用的行）→ 直接变成数字 id 写回；
+//   - 目标是同批新增（还没有 id）→ 保留名字，落库后再解析；
+//   - 对不上 / 同名多个 → 只警告并忽略该列（与旧数字 id 非法值的口径一致，不整行判废）。
+func (h *MemberIOHandler) resolveLineageRoomAtAnalyze(r *importRow, all map[int64]*memberLite, pendingRows []*importRow) {
+	if r.LineageRoomName == "" {
+		return
+	}
+	targets := h.lineageRoomTargetsAtAnalyze(r, all, pendingRows)
+	hit, ok, ambiguous := matchLineageRoom(targets, r.LineageRoomName)
+	switch {
+	case ok && hit.AdoptionID > 0:
+		r.Raw["lineage_adoption_id"] = strconv.FormatInt(hit.AdoptionID, 10)
+		r.LineageRoomName = ""
+	case ok:
+		// 同批新增的过继关系：保留名字，applyImport 落库后再解析
+	case ambiguous:
+		r.Warns = append(r.Warns, fmt.Sprintf("归属房「%s」在生父的过继关系里有多个同名，请写成「%s#2」指定，该列已忽略", r.LineageRoomName, r.LineageRoomName))
+		r.LineageRoomName = ""
+		h.clearDerivedLineageSide(r)
+	default:
+		r.Warns = append(r.Warns, fmt.Sprintf("归属房「%s」未匹配到生父的过继关系（填该生父那条嗣父/养父/嗣祖关系的姓名，或「本房」），该列已忽略", r.LineageRoomName))
+		r.LineageRoomName = ""
+		h.clearDerivedLineageSide(r)
+	}
+}
+
+// clearDerivedLineageSide 归属房解析失败时，撤掉由它派生出来的「归属=嗣父」
+func (h *MemberIOHandler) clearDerivedLineageSide(r *importRow) {
+	if r.LineageSideDerived {
+		r.Raw["lineage_side"] = ""
+		r.LineageSideDerived = false
+	}
+}
+
+// lineageRoomTargetsAtAnalyze 收集该成员生父的过继关系候选（名字 + 可能已知的 id）
+func (h *MemberIOHandler) lineageRoomTargetsAtAnalyze(r *importRow, all map[int64]*memberLite, pendingRows []*importRow) []lineageRoomTarget {
+	var fatherRow *importRow
+	fatherID := r.FatherID
+	if r.FatherPending != nil {
+		fatherRow = r.FatherPending
+		fatherID = 0
+	} else if fatherID > 0 {
+		for _, row := range pendingRows {
+			if row != r && row.MemberID == fatherID {
+				fatherRow = row
+				break
+			}
+		}
+	}
+	// 生父本行带了过继列 → 以文件里的写法为准（库里同签名的行会被 saveAdoptionsTx 复用 id）
+	if fatherRow != nil && importAdoptionsFilled(fatherRow) {
+		existing := map[string]int64{}
+		if fatherID > 0 {
+			for _, a := range loadAdoptions(h.DB, fatherID) {
+				sig := adoptionSig(a.FatherID, a.FatherText, a.Kind)
+				if _, ok := existing[sig]; !ok {
+					existing[sig] = a.ID
+				}
+			}
+		}
+		targets := []lineageRoomTarget{}
+		used := map[int64]bool{}
+		for _, a := range resolveImportAdoptionsQ(h.DB, fatherRow) {
+			label := liteName(all, a.FatherID)
+			if label == "" {
+				label = a.FatherText
+			}
+			id := int64(0)
+			if fatherID > 0 {
+				sig := adoptionSig(a.FatherID, a.FatherText, a.Kind)
+				if eid := existing[sig]; eid > 0 && !used[eid] {
+					id = eid
+					used[eid] = true
+				}
+			}
+			targets = append(targets, lineageRoomTarget{Label: label, AdoptionID: id, Kind: a.Kind})
+		}
+		return lineageRoomOrdinals(targets)
+	}
+	if fatherID <= 0 {
+		return nil
+	}
+	targets := []lineageRoomTarget{}
+	for _, a := range loadAdoptions(h.DB, fatherID) {
+		label := a.FatherName
+		if label == "" {
+			label = a.FatherText
+		}
+		targets = append(targets, lineageRoomTarget{Label: label, AdoptionID: a.ID, Kind: a.Kind})
+	}
+	return lineageRoomOrdinals(targets)
 }
 
 func liteByID(all map[int64]*memberLite, id int64) *memberLite {
@@ -2015,7 +2747,35 @@ func (h *MemberIOHandler) decideAction(r *importRow, all map[int64]*memberLite, 
 
 // parseImportAdoptions 解析导入列里的嗣父/养父/嗣祖：多人用「、，,;」分隔；
 // 能在本谱查到同名成员（唯一）就记 father_id，否则原样存成谱外文本。
+// 同名消歧：写「姓名（其父姓名）」按「姓名 + 生父姓名」匹配（与生父列同口径），
+// 如「张心德（张辉明）」；括号内也可写其父 ID。匹配不到唯一成员仍存文本（只存姓名）。
+// adoptionQuerier *sql.DB 与 *sql.Tx 都能查：导入落库时在事务内解析，
+// 同批靠前已插入的嗣父/养父也能匹配到 father_id（prepare 阶段查库还看不到）。
+type adoptionQuerier interface {
+	QueryRow(query string, args ...interface{}) *sql.Row
+}
+
 func (h *MemberIOHandler) parseImportAdoptions(raw, kind string) []Adoption {
+	return parseImportAdoptionsQ(h.DB, raw, kind)
+}
+
+// importAdoptionsFilled 导入行是否填了嗣父/养父/嗣祖任一列
+func importAdoptionsFilled(r *importRow) bool {
+	return strings.TrimSpace(r.Raw["foster_names"]) != "" ||
+		strings.TrimSpace(r.Raw["raise_names"]) != "" ||
+		strings.TrimSpace(r.Raw["zu_names"]) != ""
+}
+
+// resolveImportAdoptionsQ 解析一行导入的全部过继关系（嗣父+养父+嗣祖）
+func resolveImportAdoptionsQ(q adoptionQuerier, r *importRow) []Adoption {
+	out := []Adoption{}
+	out = append(out, parseImportAdoptionsQ(q, r.Raw["foster_names"], "嗣父")...)
+	out = append(out, parseImportAdoptionsQ(q, r.Raw["raise_names"], "养父")...)
+	out = append(out, parseImportAdoptionsQ(q, r.Raw["zu_names"], "嗣祖")...)
+	return out
+}
+
+func parseImportAdoptionsQ(q adoptionQuerier, raw, kind string) []Adoption {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
@@ -2024,14 +2784,22 @@ func (h *MemberIOHandler) parseImportAdoptions(raw, kind string) []Adoption {
 		return r == '、' || r == '，' || r == ',' || r == ';' || r == '；' || r == '/'
 	})
 	out := []Adoption{}
-	for _, name := range fields {
-		name = strings.TrimSpace(name)
-		if name == "" {
+	for _, field := range fields {
+		field = strings.TrimSpace(field)
+		if field == "" {
 			continue
 		}
+		name, parent := splitSpouseTypeSuffix(field)
 		var id int64
 		var cnt int
-		h.DB.QueryRow(`SELECT COUNT(*), COALESCE(MIN(id),0) FROM members WHERE name = ?`, name).Scan(&cnt, &id)
+		if parent != "" {
+			q.QueryRow(`SELECT COUNT(*), COALESCE(MIN(m.id),0) FROM members m
+				LEFT JOIN members f ON f.id = m.father_id
+				WHERE m.name = ? AND (f.name = ? OR CAST(m.father_id AS TEXT) = ?)`,
+				name, parent, parent).Scan(&cnt, &id)
+		} else {
+			q.QueryRow(`SELECT COUNT(*), COALESCE(MIN(id),0) FROM members WHERE name = ?`, name).Scan(&cnt, &id)
+		}
 		if cnt == 1 {
 			out = append(out, Adoption{FatherID: id, Kind: kind})
 		} else {
@@ -2121,9 +2889,7 @@ func (h *MemberIOHandler) prepareCreate(r *importRow) error {
 	setStr("record_type", &m.RecordType)
 	setStr("birth_father_text", &m.BirthFatherText)
 	// 嗣父/养父/嗣祖：多人用「、」「，」「;」分隔；本谱能查到同名成员就存 id，否则留作文本
-	m.Adoptions = append(m.Adoptions, h.parseImportAdoptions(r.Raw["foster_names"], "嗣父")...)
-	m.Adoptions = append(m.Adoptions, h.parseImportAdoptions(r.Raw["raise_names"], "养父")...)
-	m.Adoptions = append(m.Adoptions, h.parseImportAdoptions(r.Raw["zu_names"], "嗣祖")...)
+	m.Adoptions = resolveImportAdoptionsQ(h.DB, r)
 	setStr("birth_calendar", &m.BirthCalendar)
 	setStr("birth_gregorian", &m.BirthGregorian)
 	setStr("birth_lunar", &m.BirthLunar)
@@ -2138,6 +2904,20 @@ func (h *MemberIOHandler) prepareCreate(r *importRow) error {
 	setStr("education", &m.Education)
 	setStr("biography", &m.Biography)
 	setStr("burial_place", &m.BurialPlace)
+	if v := r.Raw["burial_lng"]; v != "" {
+		if x, ok := parseImportCoord(v, 180); ok {
+			m.BurialLng = x
+		}
+	}
+	if v := r.Raw["burial_lat"]; v != "" {
+		if x, ok := parseImportCoord(v, 90); ok {
+			m.BurialLat = x
+		}
+	}
+	if (m.BurialLng == 0) != (m.BurialLat == 0) {
+		m.BurialLng, m.BurialLat = 0, 0
+		r.Warns = append(r.Warns, "葬地经度与纬度需成对填写，该行坐标已忽略")
+	}
 	setStr("married_out", &m.MarriedOut)
 	setStr("former_name", &m.FormerName)
 	setStr("phone", &m.Phone)
@@ -2166,7 +2946,8 @@ func (h *MemberIOHandler) prepareCreate(r *importRow) error {
 		_ = h.DB.QueryRow(`SELECT name FROM branches WHERE id=?`, m.BranchID).Scan(&m.Branch)
 	}
 	if m.GenerationWord == "" {
-		m.GenerationWord = (&MemberHandler{DB: h.DB}).detectGenerationWord(m.GivenName, m.Branch, m.Generation)
+		// 空库首次导入时 generation_words 还没写，用本次文件带来的派语一起检测
+		m.GenerationWord = (&MemberHandler{DB: h.DB}).detectGenerationWordWithPoems(m.GivenName, m.Branch, m.Generation, r.PoemSpecs)
 	}
 	// 卒年列填了去世标记（已故/失考…）：新建时也进 death_era，否则标记会丢、人被当成在世
 	// （更新路径在 prepareUpdate 里做同样处理）。
@@ -2304,7 +3085,12 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 
 	origFatherID, origMotherID, origMotherSpouseID := old.FatherID, old.MotherID, old.MotherSpouseID
 	fatherGiven := r.Raw["father_id"] != "" || r.Raw["father_name"] != "" || r.FatherPending != nil
-	motherGiven := r.Raw["mother_id"] != "" || r.Raw["mother_name"] != "" || r.MotherPending != nil
+	motherGiven := r.Raw["mother_id"] != "" || r.Raw["mother_name"] != "" || r.MotherPending != nil || r.MotherSpouseName != ""
+	// 生母是生父的配偶（同批待关联）：落库后按「父亲 + 姓名」回填，先记下原配偶姓名用来判断是否算改动
+	oldMotherSpouseName := ""
+	if r.MotherSpouseName != "" && old.MotherSpouseID > 0 {
+		_ = h.DB.QueryRow(`SELECT COALESCE(name,'') FROM spouses WHERE id=?`, old.MotherSpouseID).Scan(&oldMotherSpouseName)
+	}
 	// 父母：只有明确给出引用时才改
 	if fatherGiven {
 		if r.FatherPending != nil {
@@ -2324,6 +3110,7 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 		} else if r.MotherSpouseID > 0 {
 			old.MotherSpouseID = r.MotherSpouseID
 		}
+		// else if r.MotherSpouseName != ""：等 applyImport 落库后按名字回填
 	}
 
 	changes := []string{}
@@ -2403,6 +3190,26 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 	setStr("education", "学历", &old.Education)
 	setStr("biography", "生平", &old.Biography)
 	setStr("burial_place", "葬地", &old.BurialPlace)
+	// 葬地坐标（经度/纬度成对；只给一个能配对旧值也允许，配不齐则整对忽略并提示）
+	if v := strings.TrimSpace(r.Raw["burial_lng"]); v != "" || strings.TrimSpace(r.Raw["burial_lat"]) != "" {
+		nlng, nlat := old.BurialLng, old.BurialLat
+		if v := strings.TrimSpace(r.Raw["burial_lng"]); v != "" {
+			if x, ok := parseImportCoord(v, 180); ok {
+				nlng = x
+			}
+		}
+		if v := strings.TrimSpace(r.Raw["burial_lat"]); v != "" {
+			if x, ok := parseImportCoord(v, 90); ok {
+				nlat = x
+			}
+		}
+		if (nlng == 0) != (nlat == 0) {
+			r.Warns = append(r.Warns, "葬地经度与纬度需成对填写，该行坐标已忽略")
+		} else if nlng != old.BurialLng || nlat != old.BurialLat {
+			changes = append(changes, "葬地坐标")
+			old.BurialLng, old.BurialLat = nlng, nlat
+		}
+	}
 	setStr("married_out", "出嫁", &old.MarriedOut)
 	setStr("former_name", "曾用名", &old.FormerName)
 	setStr("phone", "电话", &old.Phone)
@@ -2411,6 +3218,16 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 && n != old.LineageAdoptionID {
 			changes = append(changes, "归属房")
 			old.LineageAdoptionID = n
+		}
+	}
+	// 归属房按名字（生父的过继关系是同批新增、还没有 id）：先按名字判断是否改动，落库后回填 id
+	if r.LineageRoomName != "" {
+		curLabel := ""
+		if old.LineageAdoptionID > 0 {
+			curLabel = loadAdoptionRoomLabels(h.DB)[old.LineageAdoptionID]
+		}
+		if curLabel != r.LineageRoomName {
+			changes = append(changes, "归属房")
 		}
 	}
 	setInt("no_heir", "无嗣", &old.NoHeir)
@@ -2431,6 +3248,10 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 		changes = append(changes, "生父")
 	}
 	if motherGiven && (origMotherID != old.MotherID || origMotherSpouseID != old.MotherSpouseID) {
+		changes = append(changes, "生母")
+	}
+	// 生母写的是生父配偶姓名（同批待关联）：原库没有生母 / 原配偶同名才算改动
+	if r.MotherSpouseName != "" && (old.MotherID > 0 || old.MotherSpouseID == 0 || oldMotherSpouseName != r.MotherSpouseName) {
 		changes = append(changes, "生母")
 	}
 
@@ -2472,7 +3293,7 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 
 	old.Name = old.Surname + old.GivenName
 	if old.GenerationWord == "" {
-		old.GenerationWord = (&MemberHandler{DB: h.DB}).detectGenerationWord(old.GivenName, old.Branch, old.Generation)
+		old.GenerationWord = (&MemberHandler{DB: h.DB}).detectGenerationWordWithPoems(old.GivenName, old.Branch, old.Generation, r.PoemSpecs)
 	}
 	old.fillLunarInfo()
 	// 年号以文件为准：fillLunarInfo 会按日期把年号反推覆盖，
@@ -2482,6 +3303,29 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 	}
 	if v := strings.TrimSpace(r.Raw["death_era"]); v != "" {
 		old.DeathEra = v
+	}
+
+	// 过继关系：填了嗣父/养父/嗣祖任一列才整体替换（applyImport 落库）；
+	// 与库中一致时不算改动，避免导出文件反复导入永远显示要更新。
+	if importAdoptionsFilled(r) {
+		want := map[string]int{}
+		for _, a := range resolveImportAdoptionsQ(h.DB, r) {
+			want[adoptionSig(a.FatherID, a.FatherText, a.Kind)]++
+		}
+		for _, a := range loadAdoptions(h.DB, r.MemberID) {
+			sig := adoptionSig(a.FatherID, a.FatherText, a.Kind)
+			if want[sig] > 0 {
+				want[sig]--
+			} else {
+				want[sig] = -1
+			}
+		}
+		for _, n := range want {
+			if n != 0 {
+				changes = append(changes, "过继关系")
+				break
+			}
+		}
 	}
 
 	// 配偶：只新增缺失的（类型留空全部正配；类型可逐个对应）
@@ -2548,6 +3392,13 @@ func (h *MemberIOHandler) applyImport(a *importAnalysis, mode string, uid int, u
 		}
 	}()
 
+	// 字辈派语（表级列）：先写 generation_words，本事务里后续的字辈检测也能用到
+	if len(a.GenerationPoems) > 0 {
+		if err := applyGenerationPoemsTx(tx, a.GenerationPoems, res); err != nil {
+			return fmt.Errorf("写入字辈派语失败：%w", err)
+		}
+	}
+
 	// 按世代升序写入，保证本表内父辈先入库
 	ordered := make([]*importRow, 0, len(a.Rows))
 	for _, r := range a.Rows {
@@ -2563,6 +3414,7 @@ func (h *MemberIOHandler) applyImport(a *importAnalysis, mode string, uid int, u
 
 	// 本表新增行 → 新 ID
 	newID := map[*importRow]int64{}
+	applied := map[*importRow]bool{} // 本轮成功写入的行（过继落库只处理这些）
 
 	handleErr := func(r *importRow, err error) error {
 		if mode == "skip" {
@@ -2586,6 +3438,7 @@ func (h *MemberIOHandler) applyImport(a *importAnalysis, mode string, uid int, u
 				continue
 			}
 			newID[r] = id
+			applied[r] = true
 			r.MemberID = id
 			res.Created++
 			res.CreatedIDs = append(res.CreatedIDs, id)
@@ -2603,6 +3456,7 @@ func (h *MemberIOHandler) applyImport(a *importAnalysis, mode string, uid int, u
 				}
 				continue
 			}
+			applied[r] = true
 			res.Updated++
 			res.UpdatedIDs = append(res.UpdatedIDs, r.MemberID)
 			n, err := h.insertSpousesTx(tx, r.MemberID, r)
@@ -2657,7 +3511,144 @@ func (h *MemberIOHandler) applyImport(a *importAnalysis, mode string, uid int, u
 		}
 	}
 
-	if res.Created == 0 && res.Updated == 0 {
+	// 过继关系落库：事务内重新解析（同批新增的嗣父/养父此时已插入、父母已回填，
+	// 同名消歧也能对上）；新建行照单保存，更新行仅在填了嗣父/养父/嗣祖列时整体替换，
+	// 没填则保留成员管理里手动维护的关系。
+	for _, r := range a.Rows {
+		if !applied[r] || !importAdoptionsFilled(r) {
+			continue
+		}
+		mid := r.MemberID
+		if mid == 0 {
+			mid = newID[r]
+		}
+		if mid == 0 {
+			continue
+		}
+		saveAdoptionsTx(tx, mid, resolveImportAdoptionsQ(tx, r))
+	}
+
+	// 回填「同批生母（生父的配偶）」：生父及其配偶已在本事务里落库，
+	// 按「生父 + 配偶姓名」找到 spouses.id，写进成员的 mother_spouse_id。
+	for _, r := range a.Rows {
+		if r.Action == "error" || r.MotherSpouseName == "" || r.MotherID > 0 || r.MotherPending != nil {
+			continue
+		}
+		if r.Action == "create" && newID[r] == 0 {
+			continue
+		}
+		if r.Action == "update" && !applied[r] {
+			continue
+		}
+		mid := r.MemberID
+		if r.Action == "create" {
+			mid = newID[r]
+		}
+		if mid == 0 {
+			continue
+		}
+		fid := r.FatherID
+		if r.FatherPending != nil {
+			fid = newID[r.FatherPending]
+		}
+		if fid == 0 && r.Member != nil {
+			fid = r.Member.FatherID
+		}
+		if fid == 0 {
+			if e := handleErr(r, fmt.Errorf("生母「%s」无法关联：生父未落库", r.MotherSpouseName)); e != nil {
+				return e
+			}
+			continue
+		}
+		var sid int64
+		err := tx.QueryRow(`SELECT id FROM spouses WHERE member_id=? AND name=? ORDER BY sort_order, id LIMIT 1`,
+			fid, r.MotherSpouseName).Scan(&sid)
+		if err == sql.ErrNoRows {
+			if e := handleErr(r, fmt.Errorf("生母「%s」未找到生父的配偶记录", r.MotherSpouseName)); e != nil {
+				return e
+			}
+			continue
+		}
+		if err != nil {
+			if e := handleErr(r, fmt.Errorf("回填生母（生父配偶）失败：%v", err)); e != nil {
+				return e
+			}
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE members SET mother_spouse_id=? WHERE id=?`, sid, mid); err != nil {
+			if e := handleErr(r, fmt.Errorf("回填生母（生父配偶）失败：%v", err)); e != nil {
+				return e
+			}
+			continue
+		}
+		r.MotherSpouseID = sid
+		res.MotherSpouseLinked++
+	}
+
+	// 归属房按名字：生父的过继关系已落库，事务内查 member_adoptions 按名字（+ #N）解析成 id。
+	for _, r := range a.Rows {
+		if r.Action == "error" || r.LineageRoomName == "" {
+			continue
+		}
+		if r.Action == "create" && newID[r] == 0 {
+			continue
+		}
+		if r.Action == "update" && !applied[r] {
+			continue
+		}
+		mid := r.MemberID
+		if r.Action == "create" {
+			mid = newID[r]
+		}
+		if mid == 0 {
+			continue
+		}
+		fid := r.FatherID
+		if r.FatherPending != nil {
+			fid = newID[r.FatherPending]
+		}
+		if fid == 0 && r.Member != nil {
+			fid = r.Member.FatherID
+		}
+		if fid == 0 {
+			if e := handleErr(r, fmt.Errorf("归属房「%s」无法解析：生父未落库", r.LineageRoomName)); e != nil {
+				return e
+			}
+			continue
+		}
+		targets, err := adoptionRoomTargetsTx(tx, fid)
+		if err != nil {
+			if e := handleErr(r, fmt.Errorf("查生父的过继关系失败：%v", err)); e != nil {
+				return e
+			}
+			continue
+		}
+		hit, ok, ambiguous := matchLineageRoom(targets, r.LineageRoomName)
+		if !ok {
+			reason := fmt.Sprintf("归属房「%s」未匹配到生父的过继关系", r.LineageRoomName)
+			if ambiguous {
+				reason += "（同名多个，请写「姓名#序号」）"
+			}
+			if e := handleErr(r, fmt.Errorf("%s", reason)); e != nil {
+				return e
+			}
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE members SET lineage_adoption_id=? WHERE id=?`, hit.AdoptionID, mid); err != nil {
+			if e := handleErr(r, fmt.Errorf("回填归属房失败：%v", err)); e != nil {
+				return e
+			}
+			continue
+		}
+		if r.Member != nil {
+			r.Member.LineageAdoptionID = hit.AdoptionID
+		}
+		r.LineageRoomName = ""
+		res.LineageRoomsResolved++
+	}
+
+	if res.Created == 0 && res.Updated == 0 && res.GenerationPoemAdded == 0 && res.GenerationPoemUpdated == 0 &&
+		res.MotherSpouseLinked == 0 && res.LineageRoomsResolved == 0 {
 		_ = tx.Rollback()
 		committed = true
 		if len(res.ApplyFailures) > 0 {
@@ -2681,15 +3672,15 @@ func (h *MemberIOHandler) insertMemberTx(tx *sql.Tx, r *importRow, uid int, unam
 	res, err := tx.Exec(`INSERT INTO members (generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
-		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone,
+		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, burial_lng, burial_lat, portrait, married_out, former_name, phone,
 		no_heir, lost_contact, dna_haploid, dna_diploid, dna_mito, lineage_side, lineage_adoption_id)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.Generation, m.Branch, m.BranchID, m.Surname, m.GivenName, m.Name, m.Zi, m.Hao, m.GenerationWord,
 		m.Rank, m.Gender, m.FatherID, m.MotherID, m.MotherSpouseID, m.ClanType, m.RecordType, m.FosterFatherID,
 		m.BirthCalendar, m.BirthGregorian, m.BirthLunar, m.BirthGanzhi, m.BirthEra,
 		m.DeathGregorian, m.DeathLunar, m.DeathGanzhi, m.DeathEra, m.Lifespan,
 		m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography,
-		m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.NoHeir, m.LostContact,
+		m.BurialPlace, m.BurialLng, m.BurialLat, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.NoHeir, m.LostContact,
 		m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide, m.LineageAdoptionID)
 	if err != nil {
 		return 0, err
@@ -2716,7 +3707,7 @@ func (h *MemberIOHandler) updateMemberTx(tx *sql.Tx, r *importRow, uid int, unam
 	_, err := tx.Exec(`UPDATE members SET generation=?, branch=?, branch_id=?, surname=?, given_name=?, name=?, zi=?, hao=?, generation_word=?,
 		rank=?, gender=?, father_id=?, mother_id=?, mother_spouse_id=?, clan_type=?, record_type=?, foster_father_id=?,
 		birth_calendar=?, birth_gregorian=?, birth_lunar=?, birth_ganzhi=?, birth_era=?, death_gregorian=?, death_lunar=?, death_ganzhi=?, death_era=?,
-		lifespan=?, native_place=?, current_place=?, title=?, occupation=?, education=?, biography=?, burial_place=?, portrait=?, married_out=?, former_name=?, phone=?,
+		lifespan=?, native_place=?, current_place=?, title=?, occupation=?, education=?, biography=?, burial_place=?, burial_lng=?, burial_lat=?, portrait=?, married_out=?, former_name=?, phone=?,
 		no_heir=?, lost_contact=?, dna_haploid=?, dna_diploid=?, dna_mito=?, lineage_side=?, lineage_adoption_id=?, updated_at=CURRENT_TIMESTAMP
 		WHERE id=?`,
 		m.Generation, m.Branch, m.BranchID, m.Surname, m.GivenName, m.Name, m.Zi, m.Hao, m.GenerationWord,
@@ -2724,7 +3715,7 @@ func (h *MemberIOHandler) updateMemberTx(tx *sql.Tx, r *importRow, uid int, unam
 		m.BirthCalendar, m.BirthGregorian, m.BirthLunar, m.BirthGanzhi, m.BirthEra,
 		m.DeathGregorian, m.DeathLunar, m.DeathGanzhi, m.DeathEra, m.Lifespan,
 		m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography,
-		m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.NoHeir, m.LostContact,
+		m.BurialPlace, m.BurialLng, m.BurialLat, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.NoHeir, m.LostContact,
 		m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide, m.LineageAdoptionID, m.ID)
 	if err != nil {
 		return err
@@ -2986,6 +3977,7 @@ func fetchImportMemberRow(db *sql.DB, id int64) (*Member, error) {
 		COALESCE(death_gregorian,''), COALESCE(death_lunar,''), COALESCE(death_ganzhi,''), COALESCE(death_era,''),
 		COALESCE(lifespan,0), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(title,''),
 		COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(burial_place,''),
+		COALESCE(burial_lng,0), COALESCE(burial_lat,0),
 		COALESCE(portrait,''), COALESCE(married_out,''), COALESCE(former_name,''), COALESCE(phone,''),
 		COALESCE(no_heir,0), COALESCE(lost_contact,0),
 		COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''),
@@ -2996,7 +3988,7 @@ func fetchImportMemberRow(db *sql.DB, id int64) (*Member, error) {
 		&m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
 		&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.Lifespan,
 		&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography,
-		&m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone,
+		&m.BurialPlace, &m.BurialLng, &m.BurialLat, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone,
 		&m.NoHeir, &m.LostContact, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide, &m.LineageAdoptionID)
 	if err == sql.ErrNoRows {
 		return nil, nil

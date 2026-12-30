@@ -72,7 +72,7 @@
           <el-table-column label="成员" width="150">
             <template #default="{ row }">
               <el-button link type="primary" class="member-link" @click="goMember(row.member_id)">
-                {{ row.name || '（无姓名）' }}
+                {{ memberOptionLabel({ name: row.name, generation: row.generation, id: row.member_id }) }}
               </el-button>
               <span class="member-id">ID:{{ row.member_id }}</span>
             </template>
@@ -124,6 +124,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import { memberOptionLabel } from '../utils/memberLabel'
 
 const router = useRouter()
 const loading = ref(false)

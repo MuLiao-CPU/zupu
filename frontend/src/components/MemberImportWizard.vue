@@ -39,8 +39,11 @@
           <li>必填列：<b>姓名</b>（也可用「姓」+「名」两列）；其余列留空即不填。</li>
           <li>日期统一写 <b>YYYY-MM-DD</b>（只知年份可写 YYYY）；农历日期写在「出生/去世日期(农历)」列，原样保留。</li>
           <li>父母/配偶匹配：优先用 <b>ID</b>；用姓名时按「<b>姓名 + 生父之父姓名</b>」区分同名；父母可先在本文件里新增，系统会按世代自动先插入父辈。</li>
+          <li><b>生母</b>：可填本谱女性成员；也可直接填<b>生父的配偶姓名</b>（同文件里该父亲的「配偶」列有这个名字即可，同批还没入库也能关联，导入后自动指向该配偶）。</li>
           <li>更新语义：按 ID 或「姓名 + 生父姓名」匹配到已有成员 → 更新；<b>空单元格保持库中原值</b>，只有填了值才覆盖。</li>
           <li>配偶：多个配偶用「、」分隔；<b>配偶类型留空 → 全部按「正配」导入</b>；类型也可用「、」逐个对应（如「正配、继配」），只填一个类型 → 全部套用；类型项数与配偶数对不上会警告并回退默认「正配」（不阻断导入）。导入不会因为有多个正配而触发「配偶关系异常」。</li>
+          <li><b>字辈派语</b>：可选列「字辈派语」，整列填同一段派语（如「德泽绵长光耀宗邦诗书继世忠孝传家」）即可，导入时一并写入「字辈管理」（默认总谱、起始第 1 世）；要指定支系/起始世代写「支系|起始世代|派语」（前后可省）。</li>
+          <li><b>归属房</b>（兼祧按房）：填该子女生父那条过继关系的<b>嗣父/养父/嗣祖姓名</b>（同父重名写「姓名#2」）或「本房」；旧版数字 ID 仍兼容。</li>
           <li>只导入通过校验的行；失败行逐行给出原因，可下载失败清单 CSV 修改后再导。</li>
         </ul>
       </el-alert>
@@ -100,6 +103,24 @@
         class="io-alert spouse-summary-alert"
       />
 
+      <el-alert
+        v-if="preview && preview.association_summary"
+        :title="preview.association_summary"
+        type="info"
+        :closable="false"
+        show-icon
+        class="io-alert association-summary-alert"
+      />
+
+      <el-alert
+        v-if="preview && preview.generation_poem_summary"
+        :title="preview.generation_poem_summary"
+        type="info"
+        :closable="false"
+        show-icon
+        class="io-alert generation-poem-summary-alert"
+      />
+
       <div class="preview-toolbar">
         <el-radio-group v-model="rowFilter" size="small">
           <el-radio-button value="all">全部</el-radio-button>
@@ -134,8 +155,10 @@
         <el-table-column prop="branch" label="房支" width="90">
           <template #default="{ row }">{{ row.branch || '—' }}</template>
         </el-table-column>
-        <el-table-column prop="lineage_side" label="归属" width="70">
-          <template #default="{ row }">{{ row.lineage_side || '—' }}</template>
+        <el-table-column label="归属 / 归属房" width="120" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ row.lineage_side || '—' }}{{ row.lineage_room ? (row.lineage_side ? ' · ' : '') + row.lineage_room : '' }}
+          </template>
         </el-table-column>
         <el-table-column prop="father" label="生父" width="130" show-overflow-tooltip>
           <template #default="{ row }">{{ row.father || '—' }}</template>
@@ -224,6 +247,15 @@
         type="success"
         :closable="false"
         show-icon
+      />
+
+      <el-alert
+        v-if="result.result_summary"
+        :title="result.result_summary"
+        type="success"
+        :closable="false"
+        show-icon
+        class="io-alert result-summary-alert"
       />
 
       <el-alert
@@ -518,7 +550,10 @@ async function runImport(overwriteRows) {
         spouse_summary: d.spouse_summary || '',
         spouse_rows: d.spouse_rows || [],
         warnings: d.warnings || [],
-        failures: d.failures || []
+        failures: d.failures || [],
+        result_summary: d.result_summary || '',
+        association_summary: d.association_summary || '',
+        generation_poem_summary: d.generation_poem_summary || ''
       }
       step.value = 2
       ElMessage.error(d.error + (d.rolled_back ? '（已整体回滚，库中数据未改变）' : ''))

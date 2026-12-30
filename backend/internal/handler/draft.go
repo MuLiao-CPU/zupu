@@ -169,6 +169,7 @@ func (h *DraftHandler) ReviewDraft(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
+		h.markCollectSubmission(id, "rejected")
 		c.JSON(http.StatusOK, gin.H{"ok": true, "status": "rejected"})
 		return
 	}
@@ -184,7 +185,23 @@ func (h *DraftHandler) ReviewDraft(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	h.markCollectSubmission(id, "approved")
 	c.JSON(http.StatusOK, gin.H{"ok": true, "status": "approved"})
+}
+
+// recordCollectApproval 采集草稿审核通过后：把生成的成员 id 回写提交记录，
+// 并把此前「已确认但尚未入谱」的交叉比对关系补上成员 id（成员详情「亲属关系」即可显示）
+func (h *DraftHandler) recordCollectApproval(draftID, memberID int64) {
+	if draftID <= 0 || memberID <= 0 {
+		return
+	}
+	h.DB.Exec(`UPDATE collect_submissions SET result_member_id = ? WHERE draft_id = ?`, memberID, draftID)
+	materializeMemberRelationsFromDraft(h.DB, draftID, memberID)
+}
+
+// markCollectSubmission 审核完成后同步微信采集提交记录的进度（供采集页查自己的提交状态）
+func (h *DraftHandler) markCollectSubmission(draftID int64, status string) {
+	h.DB.Exec(`UPDATE collect_submissions SET status=?, reviewed_at=CURRENT_TIMESTAMP WHERE draft_id=? AND status='pending'`, status, draftID)
 }
 
 // applyDraft 将草稿应用到正式库（member / spouse / event / article / cemetery / generation_word / settings）
@@ -195,18 +212,43 @@ func (h *DraftHandler) applyDraft(d *EditDraft) error {
 	switch d.EntityType {
 	case "member":
 		mh := &MemberHandler{DB: h.DB, EncKey: h.EncKey}
+		ch := &CollectHandler{DB: h.DB, EncKey: h.EncKey}
+		extra, isCollect := decodeCollectExtra(d.Payload)
 		switch d.Action {
 		case "create":
 			var m Member
 			if err := json.Unmarshal([]byte(d.Payload), &m); err != nil {
 				return err
 			}
-			_, err := mh.applyCreate(&m, changedBy, changedByName)
-			return err
+			if isCollect {
+				// 提交到审核之间成员可能又有新增：审前再按姓名解析一次父母
+				ch.resolveCollectParents(&m, extra)
+			}
+			created, err := mh.applyCreate(&m, changedBy, changedByName)
+			if err != nil {
+				return err
+			}
+			if isCollect && created != nil {
+				h.recordCollectApproval(d.ID, created.ID)
+				return applyCollectFamily(h, mh, created, extra, changedByName)
+			}
+			return nil
 		case "update":
 			var m Member
 			if err := json.Unmarshal([]byte(d.Payload), &m); err != nil {
 				return err
+			}
+			if isCollect {
+				ch.resolveCollectParents(&m, extra)
+				if err := mh.applyUpdate(d.EntityID, &m, changedBy, changedByName); err != nil {
+					return err
+				}
+				h.recordCollectApproval(d.ID, d.EntityID)
+				cur, err := loadMemberFull(h.DB, h.EncKey, d.EntityID)
+				if err != nil {
+					return nil
+				}
+				return applyCollectFamily(h, mh, cur, extra, changedByName)
 			}
 			return mh.applyUpdate(d.EntityID, &m, changedBy, changedByName)
 		case "rename":

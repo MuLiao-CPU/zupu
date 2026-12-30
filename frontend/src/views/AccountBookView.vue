@@ -197,6 +197,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
+import { createMemberLabeler } from '../utils/memberLabel'
 
 const route = useRoute()
 const router = useRouter()
@@ -227,7 +228,7 @@ function fmt(n) { return Number(n || 0).toFixed(2) }
 // 录入时间：后端已转为本地时区，仅展示时间部分（日期列已单列）
 function fmtTime(t) { return t && String(t).length >= 16 ? String(t).slice(11, 16) : (t || '—') }
 function window_open(u) { window.open(u, '_blank') }
-function memberLabel(m) { return `${m.name || (m.surname || '') + (m.given_name || '')}（第${m.generation || '?'}世）` }
+const memberLabel = computed(() => createMemberLabeler(memberOptions.value))
 function canEditEntry(row) { return row.status === 'pending' && row.submitted_by === userId }
 
 async function loadCfg() {

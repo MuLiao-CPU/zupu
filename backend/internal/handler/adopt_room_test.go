@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -172,12 +173,13 @@ func TestLineageAdoptionIDCSVRoundTrip(t *testing.T) {
 	if rows[0][len(rows[0])-1] != "归属" {
 		t.Fatalf("「归属」应仍是最后一列，实际 %v", rows[0])
 	}
-	col := headerIndex(t, rows, "归属房ID")
-	if got := rowByName(t, rows, "李归嗣")[col]; got != itoa(room2) {
-		t.Fatalf("导出 归属房ID=%q want %d", got, room2)
+	col := headerIndex(t, rows, "归属房")
+	// 2026-12-29 起「归属房」按名字导出：指向父亲那条过继关系的嗣父姓名
+	if got := rowByName(t, rows, "李归嗣")[col]; got != "李瑞祥" {
+		t.Fatalf("导出 归属房=%q want 李瑞祥", got)
 	}
-	if got := rowByName(t, rows, "李归生")[col]; got != "" {
-		t.Fatalf("本房（0）导出应留空，实际 %q", got)
+	if got := rowByName(t, rows, "李归生")[col]; got != "本房" {
+		t.Fatalf("本房（0）导出应为「本房」，实际 %q", got)
 	}
 	if got := rowByName(t, rows, "李承祧")[col]; got != "" {
 		t.Fatalf("无归属导出应留空，实际 %q", got)
@@ -197,8 +199,8 @@ func TestLineageAdoptionIDCSVRoundTrip(t *testing.T) {
 		t.Fatalf("导入后 李归嗣 lineage_adoption_id=%d want %d", got, room2)
 	}
 
-	// 老 CSV（去掉归属房ID列）更新别的字段 → 原归属房保留
-	oldRows := dropColumn(t, exportCSV(t, src), "归属房ID")
+	// 老 CSV（去掉归属房列）更新别的字段 → 原归属房保留
+	oldRows := dropColumn(t, exportCSV(t, src), "归属房")
 	setCell(t, oldRows, "李归生", "字", "旧模板字")
 	w = importCSV(t, src, encodeCSV(oldRows), map[string]string{"mode": "abort"})
 	if w.Code != http.StatusOK {
@@ -214,7 +216,7 @@ func TestLineageAdoptionIDCSVRoundTrip(t *testing.T) {
 	// 非法值只警告忽略，不影响整行
 	bad := exportCSV(t, src)
 	clearColumns(t, bad, "ID", "生父ID", "生母ID")
-	setCell(t, bad, "李归嗣", "归属房ID", "abc")
+	setCell(t, bad, "李归嗣", "归属房", "abc")
 	dst, dstDB := newIOTestEnv(t)
 	pv := previewCSV(t, dst, encodeCSV(bad))
 	if !pv.OK || pv.Stats.Invalid != 0 {
@@ -226,17 +228,17 @@ func TestLineageAdoptionIDCSVRoundTrip(t *testing.T) {
 			continue
 		}
 		for _, x := range r.Warnings {
-			if strings.Contains(x, "归属房ID") {
+			if strings.Contains(x, "归属房") {
 				warn = true
 			}
 		}
 	}
 	if !warn {
-		t.Fatalf("非法归属房ID 应记入导入警告")
+		t.Fatalf("非法归属房 应记入导入警告")
 	}
 	w = importCSV(t, dst, encodeCSV(bad), map[string]string{"mode": "abort"})
 	if w.Code != http.StatusOK {
-		t.Fatalf("含非法归属房ID 的 CSV 导入失败: %d %s", w.Code, w.Body.String())
+		t.Fatalf("含非法归属房 的 CSV 导入失败: %d %s", w.Code, w.Body.String())
 	}
 	if err := dstDB.QueryRow(`SELECT COALESCE(lineage_adoption_id,0) FROM members WHERE name='李归嗣'`).Scan(&got); err != nil {
 		t.Fatal(err)
@@ -244,6 +246,27 @@ func TestLineageAdoptionIDCSVRoundTrip(t *testing.T) {
 	if got != 0 {
 		t.Fatalf("非法值不应进库，实际 %d", got)
 	}
+
+	// 旧数字 id 写法仍兼容：把「归属房」改成目标库的 member_adoptions.id，清掉后导入应写回
+	num := exportCSV(t, src)
+	setCell(t, num, "李归嗣", "归属房", itoa(room2))
+	mustExec(t, srcDB, `UPDATE members SET lineage_adoption_id=0 WHERE id=6`)
+	w = importCSV(t, src, encodeCSV(num), map[string]string{"mode": "abort"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("旧数字 id 兼容导入失败: %d %s", w.Code, w.Body.String())
+	}
+	if got := queryLineageAdoptionID(t, srcDB, "李归嗣"); got != room2 {
+		t.Fatalf("数字 id 应写回 %d，实际 %d", room2, got)
+	}
+}
+
+func queryLineageAdoptionID(t *testing.T, db *sql.DB, name string) int64 {
+	t.Helper()
+	var got int64
+	if err := db.QueryRow(`SELECT COALESCE(lineage_adoption_id,0) FROM members WHERE name=?`, name).Scan(&got); err != nil {
+		t.Fatalf("查 %s lineage_adoption_id 失败: %v", name, err)
+	}
+	return got
 }
 
 func itoa(n int64) string {

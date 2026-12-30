@@ -33,19 +33,25 @@ type Member struct {
 	Rank              string             `json:"rank"`
 	Gender            int                `json:"gender"`
 	FatherID          int64              `json:"father_id"`
+	FatherName        string             `json:"father_name"` // 只读：生父姓名（下拉标签「姓名（父名之子/女）」区分同名用）
 	MotherID          int64              `json:"mother_id"`
 	MotherSpouseID    int64              `json:"mother_spouse_id"`
 	MotherSpouseName  string             `json:"mother_spouse_name"`
 	ClanType          string             `json:"clan_type"`
 	RecordType        string             `json:"record_type"`
-	FosterFatherID    int64              `json:"foster_father_id"`           // 兼容旧逻辑：= 第一个「嗣父」的成员 id（图谱「出」标记/谱书仍读它）
-	BirthFatherText   string             `json:"birth_father_text"`          // 入继：生父在谱外时的文本（如「城东王氏 王某某」）
-	Adoptions         []Adoption         `json:"adoptions"`                  // 过继/收养关系（嗣父/养父，可多个；兼祧＝多个嗣父）
-	AdoptFatherID     int64              `json:"adopt_father_id"`            // 承嗣父（首个「嗣父」，没有则「养父」）——树图双向挂载用
-	AdoptKind         string             `json:"adopt_kind"`                 // 承嗣关系：「嗣父」/「养父」
-	SonID             int64              `json:"son_id"`                     // 外纪：选儿子联动，非DB字段
-	AccountPassword   string             `json:"account_password,omitempty"` // 新增成员时按姓名算出的初始密码（非DB字段，仅在创建响应里返回；账号在首次登录时才建）
-	BirthCalendar     string             `json:"birth_calendar"`             // "solar" or "lunar"：录入/显示口径
+	FosterFatherID    int64              `json:"foster_father_id"`             // 兼容旧逻辑：= 第一个「嗣父」的成员 id（图谱「出」标记/谱书仍读它）
+	BirthFatherText   string             `json:"birth_father_text"`            // 入继：生父在谱外时的文本（如「城东王氏 王某某」）
+	Adoptions         []Adoption         `json:"adoptions"`                    // 过继/收养关系（嗣父/养父，可多个；兼祧＝多个嗣父）
+	AdoptFatherID     int64              `json:"adopt_father_id"`              // 承嗣父（首个「嗣父」，没有则「养父」）——树图双向挂载用
+	AdoptKind         string             `json:"adopt_kind"`                   // 承嗣关系：「嗣父」/「养父」
+	ChildAdoptKind    string             `json:"child_adopt_kind,omitempty"`   // 只读（子女列表）：与列表主人的承嗣关系「嗣父」/「养父」/「嗣母」/「养母」，亲生已出继为「出继」
+	ChildMotherLabel  string             `json:"child_mother_label,omitempty"` // 只读（子女列表）：母亲称呼 生母/嗣母/养母（查询时推导，不写库）
+	ChildMotherName   string             `json:"child_mother_name,omitempty"`
+	ChildMotherID     int64              `json:"child_mother_member_id,omitempty"` // 母亲为族内成员时直达成员页（一人一页）
+	ChildMotherSpouse int64              `json:"child_mother_spouse_id,omitempty"` // 母亲只有配偶记录时跳配偶页
+	SonID             int64              `json:"son_id"`                           // 外纪：选儿子联动，非DB字段
+	AccountPassword   string             `json:"account_password,omitempty"`       // 新增成员时按姓名算出的初始密码（非DB字段，仅在创建响应里返回；账号在首次登录时才建）
+	BirthCalendar     string             `json:"birth_calendar"`                   // "solar" or "lunar"：录入/显示口径
 	BirthGregorian    string             `json:"birth_gregorian"`
 	BirthLunar        string             `json:"birth_lunar"`
 	BirthGanzhi       string             `json:"birth_ganzhi"`
@@ -66,6 +72,8 @@ type Member struct {
 	Biography         string             `json:"biography"`     // 展示用生平：有 member_bio_entries 时为条目聚合文本，否则为 members.biography 原值
 	BiographyRaw      string             `json:"biography_raw"` // members.biography 库中原值（仅接口返回；编辑成员其他字段时原样回写，避免聚合文本覆盖旧字段）
 	BurialPlace       string             `json:"burial_place"`
+	BurialLng         float64            `json:"burial_lng"` // 葬地经度（0=未打点）
+	BurialLat         float64            `json:"burial_lat"` // 葬地纬度（0=未打点）
 	Portrait          string             `json:"portrait"`
 	MarriedOut        string             `json:"married_out"`
 	FormerName        string             `json:"former_name"`
@@ -98,7 +106,7 @@ func (h *MemberHandler) List(c *gin.Context) {
 	q := `SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
-		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side, COALESCE(lineage_adoption_id,0)
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), lifespan, native_place, current_place, title, occupation, education, biography, burial_place, COALESCE(burial_lng,0), COALESCE(burial_lat,0), portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side, COALESCE(lineage_adoption_id,0)
 		FROM members`
 	args := []interface{}{}
 	if branchID > 0 {
@@ -132,23 +140,32 @@ func (h *MemberHandler) List(c *gin.Context) {
 			&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthFatherText, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
 			&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra,
 			&m.BirthHour, &m.DeathHour, &m.DeathCalendar, &m.Lifespan,
-			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide, &m.LineageAdoptionID); err != nil {
+			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.BurialLng, &m.BurialLat, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide, &m.LineageAdoptionID); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		members = append(members, m)
 	}
+	// 只读生父名（下拉标签区分同名同辈用）
+	attachFatherNames(h.DB, memberPtrs(members))
 	// 生平统一：以 member_bio_entries 聚合文本为准，无条目时回退 members.biography（一次批量查询，不做 N+1）
 	applyMemberBioTexts(members, memberBioTextMap(h.DB))
 	// 批量附加过继关系（树图要用「承嗣父」做双向挂载）
 	if len(members) > 0 {
 		adoptByMember := map[int64][]Adoption{}
-		if ars, aerr := h.DB.Query(`SELECT a.id, a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.mother_id,0), COALESCE(mo.name,''), COALESCE(a.kind,'嗣父'), COALESCE(a.note,'')
-			FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id LEFT JOIN members mo ON mo.id = a.mother_id ORDER BY a.member_id, a.sort_order, a.id`); aerr == nil {
+		if ars, aerr := h.DB.Query(`SELECT a.id, a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''),
+			CASE WHEN mo.id IS NOT NULL THEN COALESCE(a.mother_id,0) ELSE 0 END,
+			CASE WHEN ms.id IS NOT NULL THEN COALESCE(a.mother_spouse_id,0) WHEN msb.id IS NOT NULL AND mo.id IS NULL THEN COALESCE(a.mother_id,0) ELSE 0 END,
+			COALESCE(NULLIF(ms.name,''), mo.name, msb.name, ''), COALESCE(a.kind,'嗣父'), COALESCE(a.note,'')
+			FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id
+			LEFT JOIN members mo ON mo.id = a.mother_id AND mo.gender = 2
+			LEFT JOIN spouses ms ON ms.id = a.mother_spouse_id AND ms.member_id = a.father_id
+			LEFT JOIN spouses msb ON msb.id = a.mother_id AND msb.member_id = a.father_id
+			ORDER BY a.member_id, a.sort_order, a.id`); aerr == nil {
 			for ars.Next() {
 				var mid int64
 				var a Adoption
-				if ars.Scan(&a.ID, &mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherName, &a.Kind, &a.Note) == nil {
+				if ars.Scan(&a.ID, &mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherSpouseID, &a.MotherName, &a.Kind, &a.Note) == nil {
 					markAdoptionReadFields(mid, &a)
 					adoptByMember[mid] = append(adoptByMember[mid], a)
 				}
@@ -177,6 +194,56 @@ func (h *MemberHandler) List(c *gin.Context) {
 	c.JSON(http.StatusOK, members)
 }
 
+// attachFatherNames 批量填充只读字段 father_name（下拉/候选统一标签用：姓名（父名之子/女））。
+// 只查本次用到的 father_id，一次查询；不修改成员真实姓名与库数据。
+func attachFatherNames(db *sql.DB, members []*Member) {
+	ids := make([]int64, 0)
+	seen := map[int64]bool{}
+	for _, m := range members {
+		if m != nil && m.FatherID > 0 && !seen[m.FatherID] {
+			seen[m.FatherID] = true
+			ids = append(ids, m.FatherID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	ph := make([]string, len(ids))
+	args := make([]interface{}, len(ids))
+	for i, id := range ids {
+		ph[i] = "?"
+		args[i] = id
+	}
+	names := map[int64]string{}
+	rows, err := db.Query(`SELECT id, COALESCE(name,'') FROM members WHERE id IN (`+strings.Join(ph, ",")+`)`, args...)
+	if err != nil {
+		return
+	}
+	for rows.Next() {
+		var id int64
+		var name string
+		if rows.Scan(&id, &name) == nil {
+			names[id] = name
+		}
+	}
+	rows.Close()
+	for _, m := range members {
+		if m != nil && m.FatherID > 0 {
+			if name, ok := names[m.FatherID]; ok {
+				m.FatherName = name
+			}
+		}
+	}
+}
+
+func memberPtrs(list []Member) []*Member {
+	out := make([]*Member, len(list))
+	for i := range list {
+		out[i] = &list[i]
+	}
+	return out
+}
+
 // Get 返回单个成员
 func (h *MemberHandler) Get(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
@@ -184,13 +251,13 @@ func (h *MemberHandler) Get(c *gin.Context) {
 	err := h.DB.QueryRow(`SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
-		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side, COALESCE(lineage_adoption_id,0)
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), lifespan, native_place, current_place, title, occupation, education, biography, burial_place, COALESCE(burial_lng,0), COALESCE(burial_lat,0), portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side, COALESCE(lineage_adoption_id,0)
 		FROM members WHERE id = ?`, id).Scan(&m.ID, &m.Generation, &m.Branch, &m.BranchID, &m.Surname, &m.GivenName, &m.Name, &m.Zi, &m.Hao,
 		&m.GenerationWord, &m.Rank, &m.Gender, &m.FatherID, &m.MotherID, &m.MotherSpouseID,
 		&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthFatherText, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
 		&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra,
 		&m.BirthHour, &m.DeathHour, &m.DeathCalendar, &m.Lifespan,
-		&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide, &m.LineageAdoptionID)
+		&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.BurialLng, &m.BurialLat, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide, &m.LineageAdoptionID)
 	if err == sql.ErrNoRows {
 		c.JSON(http.StatusNotFound, gin.H{"error": "成员不存在"})
 		return
@@ -201,6 +268,7 @@ func (h *MemberHandler) Get(c *gin.Context) {
 	}
 	// 父母字段规范化（只改响应，不改库）
 	applyParentRefFixOne(h.DB, &m)
+	attachFatherNames(h.DB, []*Member{&m})
 
 	// 生平统一：有 member_bio_entries 用聚合文本，没有则保留 members.biography 原值
 	m.BiographyRaw = m.Biography
@@ -317,16 +385,17 @@ func (h *MemberHandler) Create(c *gin.Context) {
 
 // Adoption 过继/收养关系（一人可多条：兼祧＝多个嗣父；养子＝养父）
 type Adoption struct {
-	ID         int64  `json:"id"`          // 关系主键（配对颜色按它稳定取模；编辑保存保留原 id）
-	MemberID   int64  `json:"member_id"`   // 只读：被过继者（member_adoptions.member_id）
-	FatherID   int64  `json:"father_id"`   // 嗣父/养父/嗣祖（本谱成员 id，0＝谱外）
-	FatherName string `json:"father_name"` // 只读：联表取的名字
-	FatherText string `json:"father_text"` // 谱外对象的姓名/出处
-	MotherID   int64  `json:"mother_id"`   // 嗣母/养母（本谱成员 id，0=未填）
-	MotherName string `json:"mother_name"` // 只读：联表取的名字
-	Kind       string `json:"kind"`        // 嗣父 / 养父 / 嗣祖
-	Note       string `json:"note"`
-	RelKey     string `json:"rel_key"` // 只读：稳定键 member_id|father_id|kind|father_text（缺 id 时的兜底色号）
+	ID             int64  `json:"id"`               // 关系主键（配对颜色按它稳定取模；编辑保存保留原 id）
+	MemberID       int64  `json:"member_id"`        // 只读：被过继者（member_adoptions.member_id）
+	FatherID       int64  `json:"father_id"`        // 嗣父/养父/嗣祖（本谱成员 id，0＝谱外）
+	FatherName     string `json:"father_name"`      // 只读：联表取的名字
+	FatherText     string `json:"father_text"`      // 谱外对象的姓名/出处
+	MotherID       int64  `json:"mother_id"`        // 嗣母/养母（本谱女性成员 id，0=未填；配偶型嗣母见 MotherSpouseID）
+	MotherSpouseID int64  `json:"mother_spouse_id"` // 嗣母/养母（嗣父配偶的 spouses.id，0=未填）
+	MotherName     string `json:"mother_name"`      // 只读：联表取的名字（配偶优先，其次女性成员）
+	Kind           string `json:"kind"`             // 嗣父 / 养父 / 嗣祖
+	Note           string `json:"note"`
+	RelKey         string `json:"rel_key"` // 只读：稳定键 member_id|father_id|kind|father_text（缺 id 时的兜底色号）
 }
 
 // adoptionRelKey 稳定配对键：一次过继 = member_id + father_id + kind（谱外再把 father_text 带上区分）
@@ -377,12 +446,53 @@ func (m *Member) fillAdoptFather() {
 // 就按 father_id+kind+father_text 签名找回），只删除本次去掉的行。这样「同色配对」的色号
 // 不会因为编辑保存而整体换号，刷新/翻页/再次编辑都稳定。
 func saveAdoptions(db *sql.DB, memberID int64, list []Adoption) {
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	saveAdoptionsTx(tx, memberID, list)
+	tx.Commit()
+}
+
+// sanitizeAdoptionMother 校验嗣母/养母两个 id 的口径，杜绝把配偶 id 当成员 id 存：
+//   - mother_spouse_id 必须是嗣父本人的配偶，否则清掉；
+//   - mother_id 必须是女性成员；若它其实是嗣父配偶的 spouses.id（旧版编辑页的误写），挪到 mother_spouse_id；
+//   - 指向男性/不存在成员的 mother_id 清掉，宁可空着也不显示无关的人。
+//
+// 注意：这里只做校验纠正，不自动补空（用户清空嗣母后不会被后端填回）。
+func sanitizeAdoptionMother(tx *sql.Tx, a Adoption) (motherID, motherSpouseID int64) {
+	motherID, motherSpouseID = a.MotherID, a.MotherSpouseID
+	if motherSpouseID > 0 {
+		var owner int64
+		if err := tx.QueryRow(`SELECT member_id FROM spouses WHERE id = ?`, motherSpouseID).Scan(&owner); err != nil || owner != a.FatherID {
+			motherSpouseID = 0
+		}
+	}
+	if motherID > 0 {
+		var gender int
+		err := tx.QueryRow(`SELECT COALESCE(gender,0) FROM members WHERE id = ?`, motherID).Scan(&gender)
+		if err != nil || gender != 2 {
+			if motherSpouseID == 0 && a.FatherID > 0 {
+				var owner int64
+				if err := tx.QueryRow(`SELECT member_id FROM spouses WHERE id = ?`, motherID).Scan(&owner); err == nil && owner == a.FatherID {
+					motherSpouseID = motherID
+				}
+			}
+			motherID = 0
+		}
+	}
+	return motherID, motherSpouseID
+}
+
+// saveAdoptionsTx 在既有事务内整体替换过继/收养关系（导入落库与 saveAdoptions 共用），
+// 并回写 members.foster_father_id。调用方负责提交/回滚。
+func saveAdoptionsTx(tx *sql.Tx, memberID int64, list []Adoption) {
 	type rowInfo struct {
 		id  int64
 		sig string
 	}
 	existing := []rowInfo{}
-	if rows, err := db.Query(`SELECT id, COALESCE(father_id,0), COALESCE(father_text,''), COALESCE(kind,'嗣父') FROM member_adoptions WHERE member_id=? ORDER BY id`, memberID); err == nil {
+	if rows, err := tx.Query(`SELECT id, COALESCE(father_id,0), COALESCE(father_text,''), COALESCE(kind,'嗣父') FROM member_adoptions WHERE member_id=? ORDER BY id`, memberID); err == nil {
 		for rows.Next() {
 			var id, fid int64
 			var ft, kind string
@@ -397,10 +507,6 @@ func saveAdoptions(db *sql.DB, memberID int64, list []Adoption) {
 		byID[r.id] = true
 	}
 	used := map[int64]bool{}
-	tx, err := db.Begin()
-	if err != nil {
-		return
-	}
 	firstFoster := int64(0)
 	order := 0
 	for _, a := range list {
@@ -425,13 +531,14 @@ func saveAdoptions(db *sql.DB, memberID int64, list []Adoption) {
 				}
 			}
 		}
+		motherID, motherSpouseID := sanitizeAdoptionMother(tx, a)
 		if reuseID > 0 {
 			used[reuseID] = true
-			tx.Exec(`UPDATE member_adoptions SET father_id=?, father_text=?, kind=?, mother_id=?, note=?, sort_order=? WHERE id=? AND member_id=?`,
-				a.FatherID, ft, kind, a.MotherID, strings.TrimSpace(a.Note), order, reuseID, memberID)
+			tx.Exec(`UPDATE member_adoptions SET father_id=?, father_text=?, kind=?, mother_id=?, mother_spouse_id=?, note=?, sort_order=? WHERE id=? AND member_id=?`,
+				a.FatherID, ft, kind, motherID, motherSpouseID, strings.TrimSpace(a.Note), order, reuseID, memberID)
 		} else {
-			tx.Exec(`INSERT INTO member_adoptions (member_id, father_id, father_text, kind, mother_id, note, sort_order)
-				VALUES (?,?,?,?,?,?,?)`, memberID, a.FatherID, ft, kind, a.MotherID, strings.TrimSpace(a.Note), order)
+			tx.Exec(`INSERT INTO member_adoptions (member_id, father_id, father_text, kind, mother_id, mother_spouse_id, note, sort_order)
+				VALUES (?,?,?,?,?,?,?,?)`, memberID, a.FatherID, ft, kind, motherID, motherSpouseID, strings.TrimSpace(a.Note), order)
 		}
 		order++
 		if kind == "嗣父" && a.FatherID > 0 && firstFoster == 0 {
@@ -443,17 +550,21 @@ func saveAdoptions(db *sql.DB, memberID int64, list []Adoption) {
 			tx.Exec(`DELETE FROM member_adoptions WHERE id=? AND member_id=?`, r.id, memberID)
 		}
 	}
-	tx.Commit()
-	db.Exec(`UPDATE members SET foster_father_id = ? WHERE id = ?`, firstFoster, memberID)
+	tx.Exec(`UPDATE members SET foster_father_id = ? WHERE id = ?`, firstFoster, memberID)
 }
 
 // loadAdoptions 读取某成员的全部过继/收养关系（含嗣父姓名）
 func loadAdoptions(db *sql.DB, memberID int64) []Adoption {
 	out := []Adoption{}
-	rows, err := db.Query(`SELECT a.id, a.father_id, COALESCE(m.name,''), a.father_text, COALESCE(a.mother_id,0), COALESCE(mo.name,''), a.kind, a.note
+	rows, err := db.Query(`SELECT a.id, a.father_id, COALESCE(m.name,''), a.father_text,
+		CASE WHEN mo.id IS NOT NULL THEN COALESCE(a.mother_id,0) ELSE 0 END,
+		CASE WHEN ms.id IS NOT NULL THEN COALESCE(a.mother_spouse_id,0) WHEN msb.id IS NOT NULL AND mo.id IS NULL THEN COALESCE(a.mother_id,0) ELSE 0 END,
+		COALESCE(NULLIF(ms.name,''), mo.name, msb.name, ''), a.kind, a.note
 		FROM member_adoptions a
 		LEFT JOIN members m ON m.id = a.father_id
-		LEFT JOIN members mo ON mo.id = a.mother_id
+		LEFT JOIN members mo ON mo.id = a.mother_id AND mo.gender = 2
+		LEFT JOIN spouses ms ON ms.id = a.mother_spouse_id AND ms.member_id = a.father_id
+		LEFT JOIN spouses msb ON msb.id = a.mother_id AND msb.member_id = a.father_id
 		WHERE a.member_id = ? ORDER BY a.sort_order, a.id`, memberID)
 	if err != nil {
 		return out
@@ -461,7 +572,7 @@ func loadAdoptions(db *sql.DB, memberID int64) []Adoption {
 	defer rows.Close()
 	for rows.Next() {
 		var a Adoption
-		if rows.Scan(&a.ID, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherName, &a.Kind, &a.Note) == nil {
+		if rows.Scan(&a.ID, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherSpouseID, &a.MotherName, &a.Kind, &a.Note) == nil {
 			markAdoptionReadFields(memberID, &a)
 			out = append(out, a)
 		}
@@ -539,13 +650,13 @@ func (h *MemberHandler) applyCreate(m *Member, changedBy int, changedByName stri
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
 		birth_hour, death_hour, death_calendar,
-		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side, lineage_adoption_id)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, burial_lng, burial_lat, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side, lineage_adoption_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.Generation, m.Branch, m.BranchID, m.Surname, m.GivenName, m.Name, m.Zi, m.Hao, m.GenerationWord,
 		m.Rank, m.Gender, m.FatherID, m.MotherID, m.MotherSpouseID, m.ClanType, m.RecordType, m.FosterFatherID, m.BirthFatherText,
 		m.BirthCalendar, m.BirthGregorian, m.BirthLunar, m.BirthGanzhi, m.BirthEra, m.DeathGregorian, m.DeathLunar, m.DeathGanzhi, m.DeathEra,
 		m.BirthHour, m.DeathHour, m.DeathCalendar,
-		m.Lifespan, m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography, m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide, m.LineageAdoptionID)
+		m.Lifespan, m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography, m.BurialPlace, m.BurialLng, m.BurialLat, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide, m.LineageAdoptionID)
 	if err != nil {
 		return nil, err
 	}
@@ -692,13 +803,13 @@ func (h *MemberHandler) applyUpdate(id int64, m *Member, changedBy int, changedB
 		rank=?, gender=?, father_id=?, mother_id=?, mother_spouse_id=?, clan_type=?, record_type=?, foster_father_id=?, birth_father_text=?,
 		birth_calendar=?, birth_gregorian=?, birth_lunar=?, birth_ganzhi=?, birth_era=?, death_gregorian=?, death_lunar=?, death_ganzhi=?, death_era=?,
 		birth_hour=?, death_hour=?, death_calendar=?,
-		lifespan=?, native_place=?, current_place=?, title=?, occupation=?, education=?, biography=?, burial_place=?, portrait=?, married_out=?, former_name=?, phone=?, dna_haploid=?, dna_diploid=?, dna_mito=?, lineage_side=?, lineage_adoption_id=?,
+		lifespan=?, native_place=?, current_place=?, title=?, occupation=?, education=?, biography=?, burial_place=?, burial_lng=?, burial_lat=?, portrait=?, married_out=?, former_name=?, phone=?, dna_haploid=?, dna_diploid=?, dna_mito=?, lineage_side=?, lineage_adoption_id=?,
 		updated_at=CURRENT_TIMESTAMP WHERE id=?`,
 		m.Generation, m.Branch, m.BranchID, m.Surname, m.GivenName, m.Name, m.Zi, m.Hao, m.GenerationWord,
 		m.Rank, m.Gender, m.FatherID, m.MotherID, m.MotherSpouseID, m.ClanType, m.RecordType, m.FosterFatherID, m.BirthFatherText,
 		m.BirthCalendar, m.BirthGregorian, m.BirthLunar, m.BirthGanzhi, m.BirthEra, m.DeathGregorian, m.DeathLunar, m.DeathGanzhi, m.DeathEra,
 		m.BirthHour, m.DeathHour, m.DeathCalendar,
-		m.Lifespan, m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography, m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide, m.LineageAdoptionID, id)
+		m.Lifespan, m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography, m.BurialPlace, m.BurialLng, m.BurialLat, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide, m.LineageAdoptionID, id)
 	if err != nil {
 		return err
 	}
@@ -876,6 +987,8 @@ func (h *MemberHandler) applyDelete(id int64, changedBy int, changedByName strin
 	}
 	// 级联删除配偶
 	h.DB.Exec(`DELETE FROM spouses WHERE member_id = ?`, id)
+	// 本人作为配偶被关联的记录（对侧配偶行）：清掉悬空关联，避免指向已删成员
+	h.DB.Exec(`UPDATE spouses SET linked_member_id = 0 WHERE linked_member_id = ?`, id)
 	// 级联删除资料来源（成员页区块，独立子表；不留孤儿行）
 	h.DB.Exec(`DELETE FROM member_sources WHERE member_id = ?`, id)
 	// 级联删除附件（含物理文件）
@@ -951,6 +1064,33 @@ func cascadeBranchToDescendants(db *sql.DB, memberID, oldBid, newBid int64, newN
 	return count
 }
 
+// genWordRow 字辈派语一行（成员字辈检测 / 导入导出共用）
+type genWordRow struct {
+	ID              int64
+	Branch          string
+	Poem            string
+	WordsArray      string
+	StartGeneration int
+}
+
+// loadGenWordRows 读取全部字辈派语（按 id 顺序）
+func loadGenWordRows(db *sql.DB) []genWordRow {
+	out := []genWordRow{}
+	rows, err := db.Query(`SELECT id, COALESCE(branch,''), COALESCE(poem,''), COALESCE(words_array,''), COALESCE(start_generation,1) FROM generation_words ORDER BY id`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var g genWordRow
+		if err := rows.Scan(&g.ID, &g.Branch, &g.Poem, &g.WordsArray, &g.StartGeneration); err != nil {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
 // detectGenerationWord 根据名字和字辈派语自动适配字辈
 // 规则：
 //  1. 根据成员的世代（generation）和字辈派语的起始世代（start_generation），
@@ -959,31 +1099,38 @@ func cascadeBranchToDescendants(db *sql.DB, memberID, oldBid, newBid int64, newN
 //  3. 否则扫描所有字辈派语，若名字首字匹配某个字辈字，返回该字；
 //  4. 都不匹配则返回空字符串。
 func (h *MemberHandler) detectGenerationWord(givenName, branch string, generation int) string {
+	return matchGenerationWord(loadGenWordRows(h.DB), givenName, branch, generation)
+}
+
+// detectGenerationWordWithPoems 导入时用：库里已有的派语 + 本次 CSV 带来的派语一起参与匹配
+// （空库首次导入时库里的 generation_words 还没写，只靠库里查不到字辈）。
+// 同一支系+起始世代以本次文件里的派语为准（预览时库里可能还是旧派语）。
+func (h *MemberHandler) detectGenerationWordWithPoems(givenName, branch string, generation int, extra []generationPoemSpec) string {
+	rows := loadGenWordRows(h.DB)
+	for _, spec := range extra {
+		arr, _ := json.Marshal(spec.Chars)
+		replaced := false
+		for i := range rows {
+			if rows[i].Branch == spec.Branch && rows[i].StartGeneration == spec.StartGeneration {
+				rows[i].WordsArray = string(arr)
+				rows[i].Poem = spec.Poem
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			rows = append(rows, genWordRow{Branch: spec.Branch, Poem: spec.Poem, WordsArray: string(arr), StartGeneration: spec.StartGeneration})
+		}
+	}
+	return matchGenerationWord(rows, givenName, branch, generation)
+}
+
+// matchGenerationWord 在一组派语里按「世代索引优先、全字兜底」匹配名字首字
+func matchGenerationWord(list []genWordRow, givenName, branch string, generation int) string {
 	if givenName == "" {
 		return ""
 	}
 	firstRune := []rune(givenName)[0]
-
-	rows, err := h.DB.Query(`SELECT branch, words_array, start_generation FROM generation_words ORDER BY id`)
-	if err != nil {
-		return ""
-	}
-	defer rows.Close()
-
-	type gw struct {
-		Branch          string
-		WordsArray      string
-		StartGeneration int
-	}
-	var list []gw
-	for rows.Next() {
-		var g gw
-		if err := rows.Scan(&g.Branch, &g.WordsArray, &g.StartGeneration); err != nil {
-			continue
-		}
-		list = append(list, g)
-	}
-
 	for _, g := range list {
 		// 支系过滤：如果字辈派语有支系且与成员支系不匹配，跳过
 		if g.Branch != "" && branch != "" && g.Branch != branch {

@@ -300,6 +300,9 @@ export function collectTreeBoxes(svgEl) {
   const sr = svgEl.getBoundingClientRect()
   const { pan } = readPanZoom(svgEl)
   const z = pan.zoom || 1
+  // 宝塔式/苏式垂吊图用外层 stage 的 CSS transform 做视口变换（>g.viewport-meta 承载旧式 transform 字符串）：
+  // 此时 svg 自身的屏幕包围盒已经带 pan/zoom，节点包围盒减 sr 再除 zoom 即内容坐标（不能再减 pan）。
+  const stageMode = !!svgEl.querySelector(':scope > g.viewport-meta')
   const out = []
   const els = svgEl.querySelectorAll('rect, circle, image, text, ellipse')
   for (const el of els) {
@@ -315,8 +318,8 @@ export function collectTreeBoxes(svgEl) {
     try { r = el.getBoundingClientRect() } catch (e) { continue }
     if (!r || r.width <= 0 || r.height <= 0) continue
     out.push({
-      x: (r.left - sr.left - pan.x) / z,
-      y: (r.top - sr.top - pan.y) / z,
+      x: stageMode ? (r.left - sr.left) / z : (r.left - sr.left - pan.x) / z,
+      y: stageMode ? (r.top - sr.top) / z : (r.top - sr.top - pan.y) / z,
       w: r.width / z,
       h: r.height / z,
       tag

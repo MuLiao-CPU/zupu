@@ -129,6 +129,12 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 		api.GET("/menu", settingsPublic.GetMenu)
 		api.GET("/settings/role-aliases", settingsPublic.GetRoleAliases)
 
+		// 微信数据采集（公开，无需登录）：只提供 token 校验、提交、查自己的提交进度；不暴露任何成员/管理数据
+		collectPublic := &handler.CollectHandler{DB: db, EncKey: encKey}
+		api.GET("/collect/:token", collectPublic.PublicInfo)
+		api.POST("/collect/:token/submit", collectPublic.Submit)
+		api.GET("/collect/:token/status", collectPublic.SubmitStatus)
+
 		// 授权接口（公开：查询状态和实例ID；激活需登录）
 
 		// 传承服务器（家族知识库）只读同步导出（共享密钥鉴权，无需登录）
@@ -255,6 +261,18 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			authGroup.GET("/drafts", handler.RequirePriv("review"), draft.ListDrafts)
 			authGroup.POST("/drafts/:id/review", handler.RequirePriv("review"), draft.ReviewDraft)
 
+			// 微信数据采集链接管理（仅理事长/超级管理员）
+			collectAdmin := &handler.CollectHandler{DB: db, EncKey: encKey}
+			authGroup.GET("/collect-tokens", handler.RequireRole(handler.RoleChief), collectAdmin.ListTokens)
+			authGroup.POST("/collect-tokens", handler.RequireRole(handler.RoleChief), collectAdmin.CreateToken)
+			authGroup.PUT("/collect-tokens/:id", handler.RequireRole(handler.RoleChief), collectAdmin.UpdateToken)
+			authGroup.DELETE("/collect-tokens/:id", handler.RequireRole(handler.RoleChief), collectAdmin.DeleteToken)
+
+			// 采集交叉比对（审核中心：只产出建议/冲突，人工确认后才写成员关系）
+			authGroup.POST("/collect-cross/run", handler.RequirePriv("review"), collectAdmin.RunCrossCheck)
+			authGroup.GET("/collect-cross/suggestions", handler.RequirePriv("review"), collectAdmin.ListCrossSuggestions)
+			authGroup.POST("/collect-cross/suggestions/:id/review", handler.RequirePriv("review"), collectAdmin.ReviewCrossSuggestion)
+
 			// 日期换算（族员）
 			lunar := &handler.LunarHandler{DB: db}
 			authGroup.GET("/lunar/convert", handler.RequireRole(handler.RoleMember), lunar.Convert)
@@ -347,6 +365,8 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			heat := &handler.HeatmapHandler{DB: db}
 			authGroup.GET("/heatmap", handler.RequireRole(handler.RoleMember), heat.GetHeatmap)
 			authGroup.GET("/heatmap/members", handler.RequireRole(handler.RoleMember), heat.GetHeatmapMembers)
+			// 全量明细（前端按省/市本地筛选用；不带 LIMIT，带 id 与预计算省市键）
+			authGroup.GET("/heatmap/members/all", handler.RequireRole(handler.RoleMember), heat.GetHeatmapMembersAll)
 
 			// 氏族迁徙记录（族员及以上可查看，理事及以上可编辑）
 			mig := &handler.MigrationEventHandler{DB: db}
@@ -417,6 +437,11 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			// 局域网自动发现（mDNS 5353/UDP）：默认关；仅理事长/超管（system_settings 权限项）可开关，重启后生效
 			authGroup.GET("/settings/mdns", handler.RequirePriv("system_settings"), settings.GetMDNS)
 			authGroup.PUT("/settings/mdns", handler.RequirePriv("system_settings"), settings.UpdateMDNS)
+			// 外网访问地址（采集链接前缀，settings.public_base_url）：空=跟随当前访问地址；
+			// 仅理事长/超管（system_settings 权限项）可读写；detect = 尝试从请求头识别公网域名（内网 IP 不自动填）
+			authGroup.GET("/settings/public-base-url", handler.RequirePriv("system_settings"), settings.GetPublicBaseURL)
+			authGroup.PUT("/settings/public-base-url", handler.RequirePriv("system_settings"), settings.UpdatePublicBaseURL)
+			authGroup.GET("/settings/public-base-url/detect", handler.RequirePriv("system_settings"), settings.DetectPublicBaseURL)
 			authGroup.PUT("/settings/login-security", handler.RequirePriv("system_settings"), settings.UpdateLoginSecurity)
 			authGroup.GET("/settings/demo-mode", handler.RequireRole(handler.RoleChief), settings.GetDemoMode)
 			authGroup.PUT("/settings/demo-mode", handler.RequireRole(handler.RoleSuperAdmin), settings.SetDemoMode)

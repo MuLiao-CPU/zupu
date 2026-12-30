@@ -89,7 +89,7 @@
       <div class="mp-list">
         <el-checkbox-group v-model="selectedIds">
           <el-checkbox v-for="m in filteredMembers" :key="m.id" :value="m.id" class="mp-item">
-            {{ memberName(m) }}<span class="mp-meta">（{{ m.generation }}世 · {{ m.branch || '未分房' }}）</span>
+            {{ memberLabel(m) }}
           </el-checkbox>
         </el-checkbox-group>
         <div v-if="!filteredMembers.length" class="mp-empty">无匹配成员</div>
@@ -106,6 +106,7 @@ import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
 import { canEdit } from '../utils/auth'
+import { createMemberLabeler } from '../utils/memberLabel'
 
 const list = ref([])
 const loading = ref(false)
@@ -125,6 +126,7 @@ const form = reactive(emptyForm())
 
 const memberMap = computed(() => { const map = {}; members.value.forEach(m => { map[m.id] = m }); return map })
 const memberName = m => m.name || ((m.surname || '') + (m.given_name || ''))
+const memberLabel = computed(() => createMemberLabeler(members.value))
 const filteredMembers = computed(() => {
   const q = memberSearch.value.trim().toLowerCase()
   const bf = memberBranchFilter.value

@@ -66,6 +66,69 @@
           </el-table-column>
         </el-table>
       </el-tab-pane>
+
+      <el-tab-pane label="采集交叉比对" name="cross">
+        <div class="cross-bar">
+          <el-button type="primary" :loading="crossRunning" @click="runCross">运行交叉比对</el-button>
+          <span v-if="crossLastRun" class="cross-meta">
+            上次运行：{{ crossLastRun.ran_at }} · {{ crossLastRun.submissions }} 份采集 ·
+            {{ crossLastRun.suggestions }} 条关系建议 · {{ crossLastRun.conflicts }} 条冲突
+            <template v-if="crossLastRun.duration_ms">（{{ crossLastRun.duration_ms }} ms）</template>
+          </span>
+        </div>
+        <el-alert type="info" :closable="false" show-icon class="cross-alert"
+          title="只产出待确认建议/冲突，不会自动写库；确认关系建议会写入成员关系（成员详情「亲属关系 → 采集比对确认」可见），驳回后重复运行不会再出现。" />
+        <el-radio-group v-model="crossFilter" size="small" class="cross-filter">
+          <el-radio-button value="pending">待确认（{{ crossPending.length }}）</el-radio-button>
+          <el-radio-button value="done">已处理（{{ crossDone.length }}）</el-radio-button>
+        </el-radio-group>
+        <el-table :data="crossFilter === 'pending' ? crossPending : crossDone" v-loading="crossLoading"
+          empty-text="暂无交叉比对结果，点「运行交叉比对」生成建议">
+          <el-table-column label="类型" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.kind === 'conflict' ? 'warning' : 'primary'">
+                {{ row.kind === 'conflict' ? '冲突' : '关系建议' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="关系 / 标题" min-width="260">
+            <template #default="{ row }">
+              <div class="cross-title">{{ row.title }}</div>
+              <div class="cross-sub">
+                {{ row.relation }} · 置信度
+                <el-tag size="small" :type="confidenceType(row.confidence)" effect="plain">{{ confidenceText(row.confidence) }}</el-tag>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="双方" min-width="190">
+            <template #default="{ row }">
+              <div class="cross-party">{{ subjectText(row.subject_a) }}</div>
+              <div v-if="row.subject_b && (row.subject_b.name || row.subject_b.submission_id)" class="cross-party">{{ subjectText(row.subject_b) }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="依据" min-width="170">
+            <template #default="{ row }">
+              <span class="cross-evidence">{{ evidenceSummary(row) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="96">
+            <template #default="{ row }">
+              <el-tag v-if="row.status === 'pending'" size="small" type="warning">待确认</el-tag>
+              <el-tag v-else-if="row.status === 'confirmed'" size="small" type="success">已确认</el-tag>
+              <el-tag v-else size="small" type="danger">已驳回</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="230" fixed="right">
+            <template #default="{ row }">
+              <el-button size="small" text type="info" @click="viewEvidence(row)">查看依据</el-button>
+              <template v-if="row.status === 'pending'">
+                <el-button size="small" type="success" @click="reviewCross(row, 'approve')">{{ row.kind === 'conflict' ? '知悉' : '确认' }}</el-button>
+                <el-button size="small" type="danger" @click="reviewCross(row, 'reject')">驳回</el-button>
+              </template>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
     </el-tabs>
 
     <!-- 修改详情弹窗 -->
@@ -82,6 +145,22 @@
       </el-table>
       <template #footer>
         <el-button @click="changesVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 比对依据弹窗 -->
+    <el-dialog v-model="evidenceVisible" :title="`比对依据 · ${evidenceTitle}`" width="640px">
+      <div v-if="evidenceReason" class="ev-reason">{{ evidenceReason }}</div>
+      <div v-for="(e, i) in evidenceList" :key="i" class="ev-item">
+        <div class="ev-text">{{ e.text }}</div>
+        <div class="ev-meta">
+          采集提交 #{{ e.submission_id || e.draft_id }}<template v-if="e.owner_name"> · {{ e.owner_name }}</template>
+          <template v-if="e.target_father"> · 对方父亲：{{ e.target_father }}</template>
+        </div>
+      </div>
+      <el-empty v-if="!evidenceList.length" description="无更多依据" :image-size="40" />
+      <template #footer>
+        <el-button @click="evidenceVisible = false">关闭</el-button>
       </template>
     </el-dialog>
   </div>
@@ -103,6 +182,18 @@ const changes = ref([])
 const changesTarget = ref('')
 const changesDeleted = ref(false)
 const changesDeletedDesc = ref('')
+
+// ===== 采集交叉比对 =====
+const crossPending = ref([])
+const crossDone = ref([])
+const crossFilter = ref('pending')
+const crossLoading = ref(false)
+const crossRunning = ref(false)
+const crossLastRun = ref(null)
+const evidenceVisible = ref(false)
+const evidenceTitle = ref('')
+const evidenceReason = ref('')
+const evidenceList = ref([])
 
 function actionText(a) {
   return { create: '新增', update: '修改', delete: '删除', rename: '改名' }[a] || a
@@ -193,6 +284,100 @@ function viewChanges(row) {
   changesVisible.value = true
 }
 
+function confidenceText(c) {
+  return { strong: '强', medium: '中', weak: '弱' }[c] || c || '未知'
+}
+function confidenceType(c) {
+  return { strong: 'success', medium: 'warning', weak: 'info' }[c] || 'info'
+}
+function subjectText(s) {
+  if (!s || (!s.name && !s.submission_id && !s.member_id)) return '—'
+  const parts = [s.name || '未署名']
+  if (s.generation) parts.push(`${s.generation}世`)
+  if (s.branch) parts.push(`房支：${s.branch}`)
+  if (s.father_name) parts.push(`父：${s.father_name}`)
+  if (s.member_id) parts.push(`成员#${s.member_id}`)
+  else if (s.submission_id) parts.push(`采集#${s.submission_id}`)
+  return parts.join(' · ')
+}
+function evidenceSummary(row) {
+  const list = row.evidence || []
+  if (!list.length) return row.kind === 'conflict' ? (row.reason || '见详情') : '（无）'
+  const first = list.slice(0, 2).map(e => e.text).join('；')
+  return list.length > 2 ? `${first} 等${list.length}条` : first
+}
+function viewEvidence(row) {
+  evidenceTitle.value = row.title || ''
+  evidenceReason.value = row.reason || ''
+  evidenceList.value = row.evidence || []
+  evidenceVisible.value = true
+}
+async function loadCross() {
+  crossLoading.value = true
+  try {
+    const [a, b] = await Promise.all([
+      api.get('/collect-cross/suggestions', { params: { status: 'pending' } }),
+      api.get('/collect-cross/suggestions', { params: { status: 'done' } })
+    ])
+    crossPending.value = a.data?.items || []
+    crossDone.value = b.data?.items || []
+    crossLastRun.value = a.data?.last_run || b.data?.last_run || null
+  } catch (e) {
+    ElMessage.error('加载交叉比对结果失败：' + (e?.response?.data?.error || e.message))
+  } finally {
+    crossLoading.value = false
+  }
+}
+async function runCross() {
+  if (crossRunning.value) return
+  crossRunning.value = true
+  try {
+    const { data } = await api.post('/collect-cross/run', {})
+    const s = data?.summary || {}
+    crossLastRun.value = data?.last_run || s || null
+    ElMessage.success(`比对完成：${s.suggestions || 0} 条关系建议、${s.conflicts || 0} 条冲突（参与 ${s.submissions || 0} 份采集）`)
+    await loadCross()
+  } catch (e) {
+    ElMessage.error('运行交叉比对失败：' + (e?.response?.data?.error || e.message))
+  } finally {
+    crossRunning.value = false
+  }
+}
+async function reviewCross(row, action) {
+  const isConflict = row.kind === 'conflict'
+  let reason = ''
+  if (action === 'reject') {
+    try {
+      const { value } = await ElMessageBox.prompt('请填写驳回/忽略理由', isConflict ? '忽略冲突' : '驳回建议', {
+        inputPlaceholder: '例如：无史料依据 / 同名不同人',
+        confirmButtonText: '确认驳回',
+        cancelButtonText: '取消'
+      })
+      reason = value || ''
+    } catch (e) {
+      return
+    }
+  } else {
+    const msg = isConflict
+      ? '确认已知悉这条冲突提示？确认后仅记录状态，不会改动族谱数据。'
+      : '确认写入这条亲属关系？确认后写入成员关系（成员详情「亲属关系」可见）。'
+    try {
+      await ElMessageBox.confirm(msg, isConflict ? '知悉冲突' : '确认关系', {
+        type: 'warning', confirmButtonText: isConflict ? '知悉' : '确认', cancelButtonText: '取消'
+      })
+    } catch (e) {
+      return
+    }
+  }
+  try {
+    await api.post(`/collect-cross/suggestions/${row.id}/review`, { action, reason })
+    ElMessage.success(action === 'approve' ? (isConflict ? '已记录知悉' : '已确认并写入成员关系') : '已驳回')
+    await loadCross()
+  } catch (e) {
+    ElMessage.error('处理失败：' + (e?.response?.data?.error || e.message))
+  }
+}
+
 async function load() {
   loading.value = true
   try {
@@ -207,6 +392,7 @@ async function load() {
   } finally {
     loading.value = false
   }
+  await loadCross()
 }
 
 async function review(row, action) {
@@ -249,4 +435,17 @@ onMounted(load)
 .target-name { margin-left: 8px; font-weight: 500; }
 .diff-old { color: #c45656; }
 .diff-new { color: #67c23a; }
+.cross-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.cross-meta { font-size: 12px; color: #7a6c58; }
+.cross-alert { margin-bottom: 10px; }
+.cross-filter { margin-bottom: 10px; }
+.cross-title { font-weight: 500; line-height: 1.5; }
+.cross-sub { font-size: 12px; color: #7a6c58; margin-top: 2px; }
+.cross-party { font-size: 12px; line-height: 1.6; }
+.cross-evidence { font-size: 12px; color: #6f604c; line-height: 1.6; }
+.ev-reason { margin-bottom: 10px; padding: 8px 10px; background: #fdf6ec; border-radius: 6px; color: #8a6d3b; font-size: 13px; line-height: 1.6; }
+.ev-item { padding: 8px 0; border-bottom: 1px dashed #eadfc9; }
+.ev-item:last-child { border-bottom: 0; }
+.ev-text { font-size: 13px; color: #3d3428; line-height: 1.6; }
+.ev-meta { font-size: 12px; color: #96866e; margin-top: 2px; }
 </style>

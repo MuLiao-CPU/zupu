@@ -4,6 +4,8 @@ import api from '../api'
 const routes = [
   // 无需登录
   { path: '/login', name: 'login', component: () => import('../views/LoginView.vue'), meta: { guest: true } },
+  // 微信数据采集（公开页，无需登录）：/collect/<token>（也兼容 /collect?t=<token>）
+  { path: '/collect/:token?', name: 'collect', component: () => import('../views/CollectView.vue'), meta: { guest: true, public: true } },
   { path: '/change-password', name: 'changePassword', component: () => import('../views/ChangePasswordView.vue') },
 
   // 需要登录
@@ -83,7 +85,8 @@ router.beforeEach(async (to, from, next) => {
   // 游客页面直接放行
   if (to.meta.guest) {
     // 仅真正的登录（有 token）才把登录页跳走；本机免登录访客没有 token，应能正常进登录页
-    if (token) {
+    // 公开采集页例外：管理员已登录也要能打开（用于测试/自己发给族人的链接）
+    if (token && to.name === 'login') {
       return next('/dashboard')
     }
     return next()

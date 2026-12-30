@@ -658,6 +658,7 @@ function buildAdoptions(node, current) {
         father_name: sameTarget ? (src.father_name || '') : '',
         father_text: src.father_text || '',
         mother_id: sameTarget ? (Number(src.mother_id) || 0) : 0,
+        mother_spouse_id: sameTarget ? (Number(src.mother_spouse_id) || 0) : 0,
         mother_name: sameTarget ? (src.mother_name || '') : '',
         kind,
         // 换承嗣人时，旧关系的嗣母/备注属于旧对象，清掉避免串到新关系
@@ -666,7 +667,7 @@ function buildAdoptions(node, current) {
     } else {
       desired.push({
         id: 0, member_id: Number(current && current.id) || 0, father_id: fid,
-        father_name: '', father_text: '', mother_id: 0, mother_name: '', kind, note: ''
+        father_name: '', father_text: '', mother_id: 0, mother_spouse_id: 0, mother_name: '', kind, note: ''
       })
     }
   }
@@ -1042,7 +1043,8 @@ async function doSync() {
                     adoptions: desired.map(a => ({
                       ...a,
                       father_id: Number(a.father_id) || 0,
-                      mother_id: Number(a.mother_id) || 0
+                      mother_id: Number(a.mother_id) || 0,
+                      mother_spouse_id: Number(a.mother_spouse_id) || 0
                     }))
                   }
                   const { data: saved } = await api.put(`/members/${id}`, payload)

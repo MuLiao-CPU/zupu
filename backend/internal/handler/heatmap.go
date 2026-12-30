@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
 )
@@ -58,8 +59,27 @@ var heatProvinces = []struct {
 	{"澳门特别行政区", []string{"澳门"}},
 }
 
+// 葬地谱文常见前缀：合葬于 / 迁葬于 / 附葬于 / 改葬于 / 葬于…（去前缀再匹配地名）
+var heatPlacePrefixRe = regexp.MustCompile(`^(?:合葬于|合葬在|葬于|葬在|改葬于|迁葬于|附葬于|移葬于|改葬|迁葬|附葬|移葬|葬)`)
+
+// normalizeHeatPlace 去全部空白并去掉葬地前缀（与前端 utils/heatmapLocal.js 同口径）
+func normalizeHeatPlace(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	p = strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, p)
+	return heatPlacePrefixRe.ReplaceAllString(p, "")
+}
+
 // detectProvince 从自由文本地名中识别省级行政区（取最长匹配，避免「山西/陕西」等歧义）
 func detectProvince(place string) string {
+	place = normalizeHeatPlace(place)
 	if place == "" {
 		return ""
 	}
@@ -79,7 +99,7 @@ var heatCityCutRe = regexp.MustCompile(`(?s)^(.{0,24}?(?:市|自治州|地区|�
 
 // truncatePlace 地址脱敏：只保留到市（无市名则退回省级）
 func truncatePlace(p string) string {
-	p = strings.TrimSpace(p)
+	p = normalizeHeatPlace(p)
 	if p == "" {
 		return ""
 	}
@@ -126,7 +146,7 @@ func stripProvincePrefix(prov, s string) string {
 
 // cityKey 取地级关键字用于省市下钻聚合（直辖市取区级），无则返回空（只统计到省）
 func cityKey(prov, place string) string {
-	s := strings.TrimSpace(place)
+	s := normalizeHeatPlace(place)
 	if s == "" {
 		return ""
 	}
@@ -232,6 +252,14 @@ type heatMemberRow struct {
 	Categories []string `json:"categories,omitempty"`
 	// 现居地为空、按祖籍落点显示（未迁出）
 	CurrentFromNative bool `json:"current_from_native,omitempty"`
+	// 预计算的省 / 市键（与 /heatmap 的省市聚合同口径），供前端本地筛选直接比对；
+	// 明细改前端本地过滤后不再依赖后端 LIMIT，也就不会出现「图上 3 人、明细 1 人」。
+	NativeProvince  string `json:"native_province,omitempty"`
+	NativeCity      string `json:"native_city,omitempty"`
+	CurrentProvince string `json:"current_province,omitempty"`
+	CurrentCity     string `json:"current_city,omitempty"`
+	BurialProvince  string `json:"burial_province,omitempty"`
+	BurialCity      string `json:"burial_city,omitempty"`
 }
 
 func sortGeo(m map[string]int) []heatGeoItem {
@@ -362,6 +390,61 @@ func heatRowHit(prov, city, npProv, bpProv string, np, cp, bp string, cats map[s
 	return false
 }
 
+// heatFillMemberDerived 根据原始地名补齐「现居地落回祖籍」、命中类别与省市键。
+// 省市键与 /heatmap 的聚合口径一致（省级 detectProvince、城市 cityKey），
+// 这样明细（前端本地筛选）与地图着色的人数才能完全对上。
+func heatFillMemberDerived(m *heatMemberRow, death string) {
+	m.Alive = strings.TrimSpace(death) == ""
+	nProv := detectProvince(m.NativePlace)
+	cProv := detectProvince(m.CurrentPlace)
+	if cProv == "" && nProv != "" {
+		cProv = nProv
+		m.CurrentFromNative = true
+	}
+	bProv := detectProvince(m.BurialPlace)
+	m.NativeProvince = nProv
+	m.NativeCity = cityKey(nProv, m.NativePlace)
+	m.CurrentProvince = cProv
+	if m.CurrentFromNative {
+		// 与 /heatmap 的 cityCurrent 落回逻辑一致：未迁出者取祖籍城市
+		m.CurrentCity = cityKey(nProv, m.NativePlace)
+	} else {
+		m.CurrentCity = cityKey(cProv, m.CurrentPlace)
+	}
+	m.BurialProvince = bProv
+	m.BurialCity = cityKey(bProv, m.BurialPlace)
+	m.Categories = heatRowCats(nProv, cProv, bProv, m.CurrentFromNative)
+}
+
+// provCityHit 用预计算的省 / 市键判断是否落在筛选区域内（与地图聚合完全同口径）
+func provCityHit(prov, city, placeProv, placeCity string) bool {
+	if placeProv != prov {
+		return false
+	}
+	if city == "" {
+		return true
+	}
+	return placeCity == city
+}
+
+// heatRowHitRegions 该类成员是否命中「省 + 可选城市」筛选（使用预计算的省市键）
+func heatRowHitRegions(prov, city, nProv, nCity, cProv, cCity, bProv, bCity string, fromNative bool, cats map[string]bool) bool {
+	if heatCatOn(cats, heatCatNative) && provCityHit(prov, city, nProv, nCity) {
+		return true
+	}
+	if fromNative {
+		if heatCatOn(cats, heatCatFallback) && provCityHit(prov, city, cProv, cCity) {
+			return true
+		}
+	} else if heatCatOn(cats, heatCatCurrent) && provCityHit(prov, city, cProv, cCity) {
+		return true
+	}
+	if heatCatOn(cats, heatCatBurial) && provCityHit(prov, city, bProv, bCity) {
+		return true
+	}
+	return false
+}
+
 // GetHeatmap 家族热力分布聚合数据
 // GET /api/heatmap
 func (h *HeatmapHandler) GetHeatmap(c *gin.Context) {
@@ -391,6 +474,8 @@ func (h *HeatmapHandler) GetHeatmap(c *gin.Context) {
 	currentFromNative, currentDeclaredTotal := 0, 0
 	// 「纯填报现居地」的省级聚合（图例里「现居地」这一行用它，避免把未迁出的人算进去）
 	currentDeclaredCount := map[string]int{}
+	// 本筛选范围内出现过的葬地原文（用于返回 geocode_cache 里已有的坐标，不触发新的地理编码）
+	burialPlaceSet := map[string]bool{}
 	// 图例点选开关（cats）：关掉的类别不进聚合，页面上就不会有它的数
 	cats := heatCatsOf(c)
 
@@ -439,6 +524,9 @@ func (h *HeatmapHandler) GetHeatmap(c *gin.Context) {
 				currentDeclaredCount[cpProv]++
 				currentDeclaredTotal++
 			}
+		}
+		if t := strings.TrimSpace(bp); t != "" {
+			burialPlaceSet[t] = true
 		}
 		bpProv := detectProvince(bp)
 		if bpProv == "" {
@@ -552,6 +640,21 @@ func (h *HeatmapHandler) GetHeatmap(c *gin.Context) {
 		return branchList[i].Name < branchList[j].Name
 	})
 
+	// 葬地原文 → 已知坐标（只读 geocode_cache，不调用第三方地理编码）
+	burialCoords := map[string][2]float64{}
+	if len(burialPlaceSet) > 0 {
+		if crows, cerr := h.DB.Query(`SELECT place, lng, lat FROM geocode_cache`); cerr == nil {
+			for crows.Next() {
+				var place string
+				var lng, lat float64
+				if err := crows.Scan(&place, &lng, &lat); err == nil && burialPlaceSet[place] {
+					burialCoords[place] = [2]float64{lng, lat}
+				}
+			}
+			crows.Close()
+		}
+	}
+
 	// 房支下拉选项（不受筛选影响）
 	opts := []string{}
 	if orows, err := h.DB.Query(`SELECT COALESCE(branch,'') FROM members GROUP BY branch ORDER BY branch`); err == nil {
@@ -595,6 +698,8 @@ func (h *HeatmapHandler) GetHeatmap(c *gin.Context) {
 		"hasCurrentPlaceField": true,
 		// 本次实际启用的类别（图例点选开关）→ 前端保持一致
 		"cats": heatCatsParam(cats),
+		// 葬地本地聚合用的已知坐标（仅 geocode_cache 已有条目，不触发新的地理编码）
+		"burialCoords": burialCoords,
 	})
 }
 
@@ -615,7 +720,9 @@ func (h *HeatmapHandler) GetHeatmapMembers(c *gin.Context) {
 	cols := "COALESCE(id,0), COALESCE(name,''), COALESCE(generation,0), COALESCE(branch,''), " +
 		"COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,''), COALESCE(death_gregorian,'')"
 	q, args := heatQuery(c, h.DB, cols)
-	q += " ORDER BY generation, id LIMIT 1000"
+	// 不能先 LIMIT 再在 Go 里按区域过滤：历史上 LIMIT 1000 会把 1000 名之后的成员
+	// 全部截掉（地图按全量聚合 3 人、明细只有 1 人就是这么来的）。这里取全量再过滤。
+	q += " ORDER BY generation, id"
 
 	rows, err := h.DB.Query(q, args...)
 	if err != nil {
@@ -640,46 +747,72 @@ func (h *HeatmapHandler) GetHeatmapMembers(c *gin.Context) {
 		if err := rows.Scan(&m.ID, &m.Name, &m.Generation, &m.Branch, &m.NativePlace, &m.CurrentPlace, &m.BurialPlace, &death); err != nil {
 			continue
 		}
-		m.Alive = strings.TrimSpace(death) == ""
-		nProv := detectProvince(m.NativePlace)
-		cProv := detectProvince(m.CurrentPlace)
-		if cProv == "" && nProv != "" { // 现居地为空 → 落回祖籍
-			cProv = nProv
-			m.CurrentFromNative = true
-		}
-		bProv := detectProvince(m.BurialPlace)
-
-		// 该成员命中的类别（未迁出者算 fallback，不算 current）
-		all := heatRowCats(nProv, cProv, bProv, m.CurrentFromNative)
+		heatFillMemberDerived(&m, death)
 		hit := false
 		switch field {
 		case "all":
-			hit = heatRowHit(prov, city, nProv, bProv, m.NativePlace, m.CurrentPlace, m.BurialPlace, cats)
+			hit = heatRowHitRegions(prov, city, m.NativeProvince, m.NativeCity, m.CurrentProvince, m.CurrentCity,
+				m.BurialProvince, m.BurialCity, m.CurrentFromNative, cats)
 		case "burial":
-			hit = heatCatOn(cats, heatCatBurial) && provHit(prov, city, bProv, m.BurialPlace)
+			hit = heatCatOn(cats, heatCatBurial) && provCityHit(prov, city, m.BurialProvince, m.BurialCity)
 		case "current":
-			place := m.CurrentPlace
 			if m.CurrentFromNative {
-				place = m.NativePlace
-			}
-			if m.CurrentFromNative {
-				hit = heatCatOn(cats, heatCatFallback) && provHit(prov, city, cProv, place, m.NativePlace)
+				hit = heatCatOn(cats, heatCatFallback) && provCityHit(prov, city, m.CurrentProvince, m.CurrentCity)
 			} else {
-				hit = heatCatOn(cats, heatCatCurrent) && provHit(prov, city, cProv, place)
+				hit = heatCatOn(cats, heatCatCurrent) && provCityHit(prov, city, m.CurrentProvince, m.CurrentCity)
 			}
 		default:
-			hit = heatCatOn(cats, heatCatNative) && provHit(prov, city, nProv, m.NativePlace)
+			hit = heatCatOn(cats, heatCatNative) && provCityHit(prov, city, m.NativeProvince, m.NativeCity)
 		}
 		if !hit {
 			continue
 		}
-		m.Categories = all
 		m.NativePlace = mask(m.NativePlace)
 		m.CurrentPlace = mask(m.CurrentPlace)
 		m.BurialPlace = mask(m.BurialPlace)
 		list = append(list, m)
 	}
 	c.JSON(http.StatusOK, gin.H{"province": prov, "city": city, "field": field, "full": full, "cats": heatCatsParam(cats), "list": list})
+}
+
+// GetHeatmapMembersAll 返回当前筛选范围内的全部成员（带预计算的省 / 市键与类别）。
+// GET /api/heatmap/members/all?branch=&gen_min=&gen_max=
+// 用途：明细改由前端按当前区域（省 / 市）本地筛选，不再依赖后端 LIMIT；
+// 同时返回 id（重名成员各自独立）与省市键，保证「图上几人、明细几人」一致。
+func (h *HeatmapHandler) GetHeatmapMembersAll(c *gin.Context) {
+	// 超管/理事长/理事可见完整地址；其余角色只到市一级（与 /heatmap/members 同口径）
+	full := viewerSensitivity(c.GetString("role")) >= SensAdmin
+	cols := "COALESCE(id,0), COALESCE(name,''), COALESCE(generation,0), COALESCE(branch,''), " +
+		"COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,''), COALESCE(death_gregorian,'')"
+	q, args := heatQuery(c, h.DB, cols)
+	q += " ORDER BY generation, id"
+	rows, err := h.DB.Query(q, args...)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+
+	mask := func(s string) string {
+		if full {
+			return s
+		}
+		return truncatePlace(s)
+	}
+	list := []heatMemberRow{}
+	for rows.Next() {
+		var death string
+		var m heatMemberRow
+		if err := rows.Scan(&m.ID, &m.Name, &m.Generation, &m.Branch, &m.NativePlace, &m.CurrentPlace, &m.BurialPlace, &death); err != nil {
+			continue
+		}
+		heatFillMemberDerived(&m, death)
+		m.NativePlace = mask(m.NativePlace)
+		m.CurrentPlace = mask(m.CurrentPlace)
+		m.BurialPlace = mask(m.BurialPlace)
+		list = append(list, m)
+	}
+	c.JSON(http.StatusOK, gin.H{"full": full, "total": len(list), "list": list})
 }
 
 // provHit 判断某条明细是否落在「省 + 可选城市」筛选内。
