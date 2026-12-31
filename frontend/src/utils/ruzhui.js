@@ -330,7 +330,31 @@ export function decorateRuzhuiHang(members, allMembers, opts = {}) {
     if (!byId.has(at.wifeId)) continue
     const wife = byId.get(at.wifeId)
     if (Array.isArray(wife.adoptions) && wife.adoptions.length) continue
-    const otherChild = arr.some(c => c && Number(c.mother_id) === at.wifeId && Number(c.father_id) !== at.id) // father_id=0 也阻合并，防妻节点移除后无父子女成孤儿
+    // 代表「妻」的配偶行 id：任一成员配偶记录里 linked/partner 指向妻的行
+    // （含锚点女婿名下那行），以及妻自己名下的配偶行。子女只填
+    // mother_spouse_id、mother_id=0 时靠它认母（树图数据带 spouses 才认得出；
+    // 认不出时维持旧口径）。锚点夫妻的子女（father_id=女婿）引用这些行是
+    // 正常归组，不阻合并；father_id=0 或他夫却引用，说明这孩子挂在妻这条
+    // 线上，妻节点一移除就成孤儿/丢支，必须保留妻主节点。
+    const wifeSpouseRowIds = new Set()
+    for (const x of arr) {
+      for (const sp of (x && Array.isArray(x.spouses) ? x.spouses : [])) {
+        if (!sp || !Number(sp.id)) continue
+        if (Number(sp.linked_member_id) === at.wifeId || Number(sp.partner_member_id) === at.wifeId) {
+          wifeSpouseRowIds.add(Number(sp.id))
+        }
+      }
+    }
+    for (const sp of (Array.isArray(wife.spouses) ? wife.spouses : [])) {
+      if (sp && Number(sp.id)) wifeSpouseRowIds.add(Number(sp.id))
+    }
+    const otherChild = arr.some(c => {
+      if (!c || Number(c.father_id) === at.id) return false // 锚点子女随女婿组
+      if (Number(c.mother_id) === at.wifeId) return true // father_id=0 也阻合并，防无父子女成孤儿
+      if (Number(c.father_id) === at.wifeId) return true // 子女挂妻名下（旧口径女儿填 father_id），移除妻即丢父线
+      const msid = Number(c.mother_spouse_id) || 0
+      return !!msid && wifeSpouseRowIds.has(msid)
+    })
     if (!otherChild) mergeWifeIds.add(at.wifeId)
   }
   return mapped.filter(m => !mergeWifeIds.has(Number(m && m.id) || 0))

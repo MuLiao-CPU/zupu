@@ -38,3 +38,35 @@ test('锚点子女外另有 father_id=0 子女时不合并，防无母孤儿', (
   assert.ok(out.some(m => m.id === 6), '妻子主节点保留')
   assert.ok(out.some(m => m.id === 12), '无父子女保留')
 })
+
+test('father_id=0 且只填 mother_spouse_id（女婿名下妻行）时不合并', () => {
+  const data = [...M, { id: 13, name: '孤', gender: 1, generation: 4, father_id: 0, mother_id: 0, mother_spouse_id: 501 }]
+  const out = decorateRuzhuiHang(data, data, { mergeWife: true })
+  assert.ok(out.some(m => m.id === 6), '妻子主节点保留')
+  assert.ok(out.some(m => m.id === 13), '无父子女保留')
+})
+
+test('father_id=0 且 mother_spouse_id 指妻自己名下配偶行时不合并', () => {
+  const data = [...M, { id: 14, name: '孤', gender: 2, generation: 4, father_id: 0, mother_id: 0, mother_spouse_id: 502 }]
+  const out = decorateRuzhuiHang(data, data, { mergeWife: true })
+  assert.ok(out.some(m => m.id === 6), '妻子主节点保留')
+})
+
+test('他夫子女只填 mother_spouse_id 时不合并，防丢支', () => {
+  const data = [...M, { id: 15, name: '子', gender: 1, generation: 4, father_id: 2, mother_id: 0, mother_spouse_id: 501 }]
+  const out = decorateRuzhuiHang(data, data, { mergeWife: true })
+  assert.ok(out.some(m => m.id === 6), '妻子主节点保留')
+})
+
+test('锚点子女填 mother_spouse_id 仍正常合并（不误阻）', () => {
+  const data = M.map(m => m.id === 10 ? { ...m, mother_spouse_id: 501 } : m) // mother_id 仍在：妻推断靠它，mother_spouse_id 只作归组
+  const out = decorateRuzhuiHang(data, data, { mergeWife: true })
+  assert.ok(!out.some(m => m.id === 6), '妻子并入女婿组')
+  assert.ok(out.some(m => m.id === 10 && m.father_id === 5), '子女随女婿组')
+})
+
+test('子女挂妻名下（father_id=妻）时不合并，防丢父线', () => {
+  const data = [...M, { id: 16, name: '子', gender: 1, generation: 4, father_id: 6, mother_id: 0, mother_spouse_id: 502 }]
+  const out = decorateRuzhuiHang(data, data, { mergeWife: true })
+  assert.ok(out.some(m => m.id === 6), '妻子主节点保留')
+})
