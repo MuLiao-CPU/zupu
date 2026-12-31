@@ -82,6 +82,7 @@ import { lineageParentId } from '../utils/lineage'
 import { compareSiblings } from '../utils/rank'
 import { groupChildrenByMother, motherGroupIndex as motherGroupIndexOf, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
 import BookPageChrome from './BookPageChrome.vue'
+import { isPageOn, mergeNearPending, forcePageOn } from '../utils/pageWindow'
 
 const emit = defineEmits(['pages'])
 const props = defineProps({
@@ -102,17 +103,11 @@ const rootRef = ref(null)
 // 打印(按钮/Ctrl+P/宿主整本打印)先展开全量, 印后恢复。嵌入宿主(SuZhuTi)同理。
 const renderAllPages = ref(false)
 const nearPages = ref(new Set())
-function pageOn(pi) { return renderAllPages.value || nearPages.value.has(pi) }
+function pageOn(pi) { return isPageOn(renderAllPages.value, nearPages.value, pi) }
 let nearIO = null, farIO = null, pendingNear = null, nearRaf = 0
 function flushNearPages() {
   nearRaf = 0
-  if (!pendingNear || !pendingNear.size) { pendingNear = null; return }
-  const next = new Set(nearPages.value)
-  let changed = false
-  for (const [k, on] of pendingNear) {
-    if (on && !next.has(k)) { next.add(k); changed = true }
-    if (!on && next.has(k)) { next.delete(k); changed = true }
-  }
+  const { next, changed } = mergeNearPending(nearPages.value, pendingNear)
   pendingNear = null
   if (changed) nearPages.value = next
 }
@@ -154,7 +149,7 @@ onUpdated(observePageEls)
 watch(() => props.highlightPage, (hp) => {
   if (hp == null) return
   const pi = Number(hp) - props.pageNoBase
-  if (pi >= 0 && !nearPages.value.has(pi)) { if (pendingNear) pendingNear.delete(pi); nearPages.value = new Set(nearPages.value).add(pi) }
+  if (pi >= 0) nearPages.value = forcePageOn(nearPages.value, pendingNear, pi)
 }, { immediate: true })
 onBeforeUnmount(() => {
   if (nearIO) nearIO.disconnect()

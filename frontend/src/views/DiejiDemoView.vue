@@ -334,6 +334,7 @@ import { ArrowUp } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import { readDiejiPreviewScale, saveDiejiPreviewScale, hasUserZoomPref, DIEJI_SCALE_KEY } from '../utils/viewZoomPrefs'
+import { isPageOn, mergeNearPending, forcePageOn } from '../utils/pageWindow'
 import { uploadFontWithRecovery } from '../utils/fontUpload'
 import { formatLifeDates, displayBirthRaw, displayDeathRaw } from '../utils/dateFormat'
 import { dateDisplayMode } from '../utils/dateDisplay'
@@ -434,17 +435,11 @@ const members = shallowRef([]) // 整表替换才触发；深代理 1800 人+配
 // 打印/导出: beforeprint 与 exportPDF 先展开全量(renderAllPages)再印, 印后恢复窗口。
 const renderAllPages = ref(false)
 const nearPages = ref(new Set())
-function pageOn(key) { return renderAllPages.value || nearPages.value.has(key) }
+function pageOn(key) { return isPageOn(renderAllPages.value, nearPages.value, key) }
 let nearIO = null, farIO = null, pendingNear = null, nearRaf = 0
 function flushNearPages() {
   nearRaf = 0
-  if (!pendingNear || !pendingNear.size) { pendingNear = null; return }
-  const next = new Set(nearPages.value)
-  let changed = false
-  for (const [k, on] of pendingNear) {
-    if (on && !next.has(k)) { next.add(k); changed = true }
-    if (!on && next.has(k)) { next.delete(k); changed = true }
-  }
+  const { next, changed } = mergeNearPending(nearPages.value, pendingNear)
   pendingNear = null
   if (changed) nearPages.value = next
 }
@@ -1964,8 +1959,7 @@ async function jumpToPage(pageNo) {
   if (!el) return
   const vk = el.dataset && el.dataset.vkey
   if (vk && !nearPages.value.has(vk)) {
-    if (pendingNear) pendingNear.delete(vk) // 防待处理的"远离卸载"把刚挂上的目标页又卸掉
-    nearPages.value = new Set(nearPages.value).add(vk)
+    nearPages.value = forcePageOn(nearPages.value, pendingNear, vk) // 防待处理的"远离卸载"把刚挂上的目标页又卸掉
     await nextTick()
   }
   try { el.scrollIntoView({ behavior: 'smooth', block: 'start' }) } catch (e) { el.scrollIntoView() }
