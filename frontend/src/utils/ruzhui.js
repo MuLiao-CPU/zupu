@@ -330,7 +330,7 @@ export function decorateRuzhuiHang(members, allMembers, opts = {}) {
     if (!byId.has(at.wifeId)) continue
     const wife = byId.get(at.wifeId)
     if (Array.isArray(wife.adoptions) && wife.adoptions.length) continue
-    const otherChild = arr.some(c => c && Number(c.mother_id) === at.wifeId && Number(c.father_id) && Number(c.father_id) !== at.id)
+    const otherChild = arr.some(c => c && Number(c.mother_id) === at.wifeId && Number(c.father_id) !== at.id) // father_id=0 也阻合并，防妻节点移除后无父子女成孤儿
     if (!otherChild) mergeWifeIds.add(at.wifeId)
   }
   return mapped.filter(m => !mergeWifeIds.has(Number(m && m.id) || 0))

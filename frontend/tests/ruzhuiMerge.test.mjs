@@ -31,3 +31,10 @@ test('妻另有他夫子女时不合并，防丢支', () => {
   const out = decorateRuzhuiHang(data, data, { mergeWife: true })
   assert.ok(out.some(m => m.id === 6), '妻子主节点保留')
 })
+
+test('锚点子女外另有 father_id=0 子女时不合并，防无母孤儿', () => {
+  const data = [...M, { id: 12, name: '孤', gender: 1, generation: 4, father_id: 0, mother_id: 6 }]
+  const out = decorateRuzhuiHang(data, data, { mergeWife: true })
+  assert.ok(out.some(m => m.id === 6), '妻子主节点保留')
+  assert.ok(out.some(m => m.id === 12), '无父子女保留')
+})
