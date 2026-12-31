@@ -199,13 +199,14 @@ export function rankNumber(rank) {
 
 function isFemale(m) { return Number(m && m.gender) === 2 }
 
-// 是否配偶：spouses 记录里互指（spouse_id/id），或共同子女的父/母
+// 是否配偶：spouses 记录里认 linked_member_id/partner_member_id，或共同子女的父/母
 function areSpouses(byId, members, a, b) {
   for (const [x, y] of [[a, b], [b, a]]) {
     const sps = byId.get(x) && byId.get(x).spouses
-    // 同谱夫妻：配偶记录 id 不是成员 id，须认 linked_member_id（后端读取归一）/partner_member_id，
-    // 不能只认 spouse_id??id，否则无子女的同谱夫妻会被误报无共同祖先
-    if (Array.isArray(sps) && sps.some(s => s && [s.linked_member_id, s.partner_member_id, s.spouse_id].some(v => Number(v) === y))) return true
+    // 同谱夫妻：配偶记录 id 与成员 id 是两套编号，只认 linked_member_id（后端
+    // with-spouses 读时归一）/partner_member_id；spouse_id 是配偶记录编号，
+    // 与成员 id 撞号时会把无关成员误认成夫妻，故不作兜底。
+    if (Array.isArray(sps) && sps.some(s => s && [s.linked_member_id, s.partner_member_id].some(v => Number(v) === y))) return true
   }
   return (members || []).some(m => m &&
     ((Number(m.father_id) === a && Number(m.mother_id) === b) ||

@@ -552,9 +552,9 @@ const form = reactive({
   totem_image: '', totem_style: 'wood', totem_font_size: 200,
   dieji_show_sisters: true,
   chuizhu_show_daughters: true,
-  mother_default: false,
+  mother_default: false,         // 无母归正配（默认关，保持旧外观）
   ruzhui_hang_father_in_law: true, // 入赘挂岳父（默认开）
-  adoption_dual_hang: true,        // 过继双挂（默认开）         // 无母归正配（默认关，保持旧外观）
+  adoption_dual_hang: true,        // 过继双挂（默认开）
   date_display_mode: 'auto',     // 日期显示口径：auto=按各自记录历法 / solar=全部阳历 / lunar=全部农历（只改显示不改库）
   xiuci: '重修',                 // 修次：創修/初修/二修/三修/四修/五修/重修/續修（或自定义）
   title_with_xiuci: false,       // 题名含修次（默认不勾）→「李氏創修族譜」

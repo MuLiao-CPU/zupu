@@ -398,7 +398,7 @@ function goBack() {
 
 onMounted(async () => {
   try {
-    api.get('/settings').then(({ data }) => { ruzhuiHangOn.value = !data || data.ruzhui_hang_father_in_law !== false }).catch(() => {})
+    api.get('/settings/family-surname').then(({ data }) => { ruzhuiHangOn.value = !data || data.ruzhui_hang_father_in_law !== false }).catch(() => {})
     const { data } = await api.get('/members/with-spouses')
     members.value = data || []
   } catch (e) { members.value = [] }

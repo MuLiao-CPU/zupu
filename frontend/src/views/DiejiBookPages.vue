@@ -821,12 +821,13 @@ function goBack() {
 onMounted(async () => {
   loading.value = true
   loadErr.value = ''
-  // 全局开关「无母归正配」（默认关）：宿主没传 prop 时自己取一次
-  if (props.inferMother === null) {
-    api.get('/settings/family-surname')
-      .then(({ data }) => { inferMotherLocal.value = !!(data && data.mother_default) })
-      .catch(() => {})
-  }
+  // 全局开关「无母归正配」（默认关，宿主没传 prop 时才用）/「入赘挂岳父」（默认开）：自己取一次
+  api.get('/settings/family-surname')
+    .then(({ data }) => {
+      if (props.inferMother === null) inferMotherLocal.value = !!(data && data.mother_default)
+      ruzhuiHangOn.value = !data || data.ruzhui_hang_father_in_law !== false
+    })
+    .catch(() => {})
   try {
     if (Array.isArray(props.membersIn) && props.membersIn.length) {
       members.value = props.membersIn

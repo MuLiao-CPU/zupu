@@ -79,3 +79,26 @@ test('交集 null 不过滤', () => {
   assert.equal(intersectIdSets([null, null]), null)
   assert.deepEqual([...intersectIdSets([new Set([1, 2]), new Set([2, 3])])], [2])
 })
+
+test('spouse_id 撞号不认夫妻（配偶记录编号≠成员 id）', () => {
+  // 子(20) 的配偶记录 spouse_id=22 恰与无关成员丑(22) 撞号，无 linked/partner、无共同子女
+  const list = [
+    { id: 20, name: '子', gender: 1, generation: 3, father_id: 0,
+      spouses: [{ id: 21, name: '某氏', spouse_id: 22 }] },
+    { id: 22, name: '丑', gender: 2, generation: 3, father_id: 0 }
+  ]
+  const t = kinshipTitle(list, buildParentMap(list), 20, 22)
+  assert.equal(t.bOfA, '')
+  assert.equal(t.aOfB, '')
+})
+
+test('partner_member_id 单侧记录认夫妻', () => {
+  const list = [
+    { id: 30, name: '寅', gender: 1, generation: 3, father_id: 0,
+      spouses: [{ id: 31, name: '卯', partner_member_id: 32 }] },
+    { id: 32, name: '卯', gender: 2, generation: 3, father_id: 0 }
+  ]
+  const t = kinshipTitle(list, buildParentMap(list), 30, 32)
+  assert.equal(t.bOfA, '妻子')
+  assert.equal(t.aOfB, '丈夫')
+})

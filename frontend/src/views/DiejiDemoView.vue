@@ -447,6 +447,7 @@ const junwang = ref('')
 const zuji = ref('')
 const diejiShowSisters = ref(true)   // 牒记式本支条目显示姐妹/女儿（家族设置，默认开）
 const inferMother = ref(false)       // 无母归正配（家族设置 mother_default，默认关，保持旧外观）
+const ruzhuiHangOn = ref(true)       // 入赘挂岳父开关（后台设置 ruzhui_hang_father_in_law，默认开）
 const bind = ref(false)               // 装订：true=打印时左侧预留装订线/活页孔栏
 
 // ===== 五世一提 · 书页版（垂珠体，A3 横版）：全屏弹窗里挂独立分页视图 =====
@@ -1864,6 +1865,7 @@ async function load() {
     xiuci.value = fs.xiuci || '重修'                          // 修次（服务器设置，默认「重修」）
     diejiShowSisters.value = fs.dieji_show_sisters !== false  // 默认开
     inferMother.value = !!fs.mother_default                   // 无母归正配（服务器设置，默认关）
+    ruzhuiHangOn.value = fs.ruzhui_hang_father_in_law !== false // 入赘挂岳父（默认开）
   } catch (e) { /* ignore */ }
   // 谱头文化：谱序/凡例/祖训/族规 + 字辈派语
   try {
