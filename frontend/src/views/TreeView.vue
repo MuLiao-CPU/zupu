@@ -339,6 +339,7 @@ function portraitSrc(url) {
   if (portraitLoad.value === 'full') return url
   return `/api/thumbnail?path=${encodeURIComponent(url)}&size=120&v=${buildId}`
 }
+const search = ref('')
 const wrap = ref(null)
 const svg = ref(null)
 const viewportG = ref(null)
@@ -1670,17 +1671,23 @@ async function convertDate() {
   }
 }
 
-// 搜索定位：候选下拉点选（或唯一候选回车/定位）才进来，同名不再取第一个乱选
-function locateMember(target) {
+// 搜索定位（姓名/字号包含匹配取第一个；候选消歧搜索不在本批）
+function doSearch() {
   // 手机端：先让搜索框失焦收起键盘，避免键盘弹出压缩可视区导致定位偏、键盘收起后 resize 重置
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
-  if (!target) return
+  const kw = search.value.trim()
+  if (!kw) return
+  const target = visibleMembers.value.find(m => {
+    const name = m.name || (m.surname || '') + (m.given_name || '')
+    return name.includes(kw) || m.zi?.includes(kw) || m.hao?.includes(kw)
+  })
+  if (!target) { ElMessage.warning('未找到匹配成员'); return }
   const node = (nodes.value.find(n => n.id === target.id && !n._adoptOut && !n._adoptCopy) || nodes.value.find(n => n.id === target.id))
   if (node) {
     // 定位：放大并把对应人物居中（不再直接打开资料卡）。
     // 用统一的居中函数，避免 pan.y 漏乘 zoom 导致第一次点击错位、要点两下。
     centerOnPoint(node.x, node.y + AVATAR / 2)
-  } else ElMessage.warning('该成员在当前筛选下未显示，无法定位')
+  }
 }
 
 // 把内容坐标点 (cx,cy) 居中到可视区并放大；zoom 与 pan 同步计算，保证一次到位

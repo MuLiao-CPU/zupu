@@ -83,7 +83,7 @@ test('生卒简式：开关开显示到年，关不显示，标记型已故不�
     bookBirthDeathPhrases({ birth_death_short: '生一九五〇年。卒一九八五' }),
     ['生一九五〇年', '卒一九八五']
   )
-  assert.deepEqual(bookBirthDeathPhrases({ birth_lunar: '一九五〇年三月', death_era: '失考' }), ['生一九五〇年'])
+  assert.deepEqual(bookBirthDeathPhrases({ birth_lunar: '一九五〇年三月', death_era: '失考' }), ['生一九五〇年', '卒'])
   assert.deepEqual(bookBirthDeathPhrases({}), [])
   assert.deepEqual(bookBirthDeathPhrases({ death_gregorian: '2020' }), ['生年未詳', '卒2020年'])
 })

@@ -174,6 +174,87 @@ type chuiZhuSpouse struct {
 // GET /api/members/chuizhu
 // 结构：始祖页 = 世1~5；之后第5世每人单独一页（自己排第一、后代排 6/7/8/9 世）；
 // 第9世每人再单独一页（9~13世），以此类推（边界世代 1,5,9,13,17…）
+// hangChuiZhuAdopted 出继/入继/收养改挂：本人挂承嗣父（子嗣随之）；
+// dualHang 开（adoption_dual_hang，默认开）时生父下再挂一个「出继」副本（叶子，uid 区分），
+// 关时只挂主承嗣父一份（与其它世系视图过继双挂开关同口径）。书页（牒记/纯文字）
+// 本就只按生父单挂、无双份，不受此开关影响。
+func hangChuiZhuAdopted(nodes []*chuiZhuNode, byID map[int64]*chuiZhuNode, adoptMap map[int64][]Adoption, dualHang bool) {
+	childParent := map[int64]*chuiZhuNode{}
+	for _, p := range nodes {
+		for _, c := range p.children {
+			childParent[c.id] = p
+		}
+	}
+	fosterOf := func(id int64) int64 {
+		var fid int64
+		for _, a := range adoptMap[id] {
+			if a.Kind == "嗣父" && a.FatherID > 0 {
+				return a.FatherID
+			}
+		}
+		for _, a := range adoptMap[id] {
+			if a.Kind == "养父" && a.FatherID > 0 {
+				fid = a.FatherID
+				break
+			}
+		}
+		return fid
+	}
+	for id, n := range byID {
+		fosterID := fosterOf(id)
+		if fosterID == 0 || fosterID == n.parentID() {
+			continue
+		}
+		foster, ok := byID[fosterID]
+		if !ok {
+			continue
+		}
+		bioParent := childParent[id]
+		if bioParent == nil {
+			continue
+		}
+		// 从生父下摘掉本人
+		kept := bioParent.children[:0]
+		for _, c := range bioParent.children {
+			if c.id != id {
+				kept = append(kept, c)
+			}
+		}
+		bioParent.children = kept
+		// 挂到承嗣父下（子嗣仍跟着本人）；fatherID 一并改，关系字（長子/次子）才按新父算
+		foster.children = append(foster.children, n)
+		n.fatherID = fosterID
+		n.adoptedIn = true
+		// 承嗣父那边只要正常的详细资料，不再重复写出继说明；
+		// 但若同时有「嗣祖」关系，保留嗣孙说明（两个承嗣关系都要能看到）。
+		n.adopt = zuAdoptionText(n, adoptMap[id])
+		if !dualHang {
+			continue // 双挂关：只挂主承嗣父一份，生父下不放出继副本
+		}
+		// 生父下放副本：叶子、标「出继」
+		cp := *n
+		cp.children = nil
+		cp.uid = fmt.Sprintf("%d-out", id)
+		// 兼祧：列出全部嗣父姓名（与 adoptionText 同口径），并在末尾注「（兼祧）」
+		fosterList := fosterNames(adoptMap[id])
+		if len(fosterList) == 0 {
+			fosterList = []string{foster.name}
+		}
+		cp.adopt = "出继" + strings.Join(fosterList, "、") + "为嗣"
+		if len(fosterList) >= 2 {
+			cp.adopt += "（兼祧）"
+		}
+		if zus := zuNames(adoptMap[id]); len(zus) > 0 {
+			cp.adopt += "，出继" + strings.Join(zus, "、") + "为嗣孙"
+		}
+		cp.adoptSons = ""
+		cp.jianTiaoSons = nil
+		cp.outCopy = true
+		cp.adoptedIn = false // 对生父来说他是亲生的（只是出继出去了）
+		bioParent.children = append(bioParent.children, &cp)
+	}
+}
+
 func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 	// 家族设置：苏氏垂珠体是否显示女儿（默认开；女儿只显示到配偶，不列其子女）
 	showDaughters := true
@@ -485,80 +566,9 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			}
 		}
 	}
-	// 出继/入继/收养：本人挂承嗣父（子嗣随之），生父下再挂一个「出继」副本（叶子，uid 区分）
-	{
-		childParent := map[int64]*chuiZhuNode{}
-		for _, p := range nodes {
-			for _, c := range p.children {
-				childParent[c.id] = p
-			}
-		}
-		fosterOf := func(id int64) int64 {
-			var fid int64
-			for _, a := range adoptMap[id] {
-				if a.Kind == "嗣父" && a.FatherID > 0 {
-					return a.FatherID
-				}
-			}
-			for _, a := range adoptMap[id] {
-				if a.Kind == "养父" && a.FatherID > 0 {
-					fid = a.FatherID
-					break
-				}
-			}
-			return fid
-		}
-		for id, n := range byID {
-			fosterID := fosterOf(id)
-			if fosterID == 0 || fosterID == n.parentID() {
-				continue
-			}
-			foster, ok := byID[fosterID]
-			if !ok {
-				continue
-			}
-			bioParent := childParent[id]
-			if bioParent == nil {
-				continue
-			}
-			// 从生父下摘掉本人
-			kept := bioParent.children[:0]
-			for _, c := range bioParent.children {
-				if c.id != id {
-					kept = append(kept, c)
-				}
-			}
-			bioParent.children = kept
-			// 挂到承嗣父下（子嗣仍跟着本人）；fatherID 一并改，关系字（長子/次子）才按新父算
-			foster.children = append(foster.children, n)
-			n.fatherID = fosterID
-			n.adoptedIn = true
-			// 承嗣父那边只要正常的详细资料，不再重复写出继说明；
-			// 但若同时有「嗣祖」关系，保留嗣孙说明（两个承嗣关系都要能看到）。
-			n.adopt = zuAdoptionText(n, adoptMap[id])
-			// 生父下放副本：叶子、标「出继」
-			cp := *n
-			cp.children = nil
-			cp.uid = fmt.Sprintf("%d-out", id)
-			// 兼祧：列出全部嗣父姓名（与 adoptionText 同口径），并在末尾注「（兼祧）」
-			fosterList := fosterNames(adoptMap[id])
-			if len(fosterList) == 0 {
-				fosterList = []string{foster.name}
-			}
-			cp.adopt = "出继" + strings.Join(fosterList, "、") + "为嗣"
-			if len(fosterList) >= 2 {
-				cp.adopt += "（兼祧）"
-			}
-			if zus := zuNames(adoptMap[id]); len(zus) > 0 {
-				cp.adopt += "，出继" + strings.Join(zus, "、") + "为嗣孙"
-			}
-			cp.adoptSons = ""
-			cp.jianTiaoSons = nil
-			cp.outCopy = true
-			cp.adoptedIn = false // 对生父来说他是亲生的（只是出继出去了）
-			bioParent.children = append(bioParent.children, &cp)
-		}
-	}
+	// 过继双挂开关（默认开；开关的设置端点/UI 在世系筛选批，本批先接垂珠读侧，
+	// 该批合入后关掉即生效，本批单独合入时恒开、行为与改动前一致）
+	hangChuiZhuAdopted(nodes, byID, adoptMap, settingDefaultOn(h.DB, "adoption_dual_hang"))
 	for _, n := range nodes {
 		sortChildren(n.children)
 	}

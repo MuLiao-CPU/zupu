@@ -1218,7 +1218,6 @@ function fields(m) {
   const raw = []
   if (m.zihao) raw.push(m.zihao)
   const bdShort = showBirthDeath.value ? withDeadMark(m.birth_death || m.birth_death_short, m.deceased) : '' // 开：完整生时/卒时含月日时辰 + 卒标；关：整段不显示
-  const bdShort = showBirthDeath.value ? (m.birth_death || m.birth_death_short) : '' // 打开显示完整生卒含月日时辰，不用只到年的简式
   if (bdShort) raw.push(bdShort)
   const spText = spouseBookText(m)
   if (spText) raw.push(spText)
