@@ -450,7 +450,6 @@ import { MARITAL_OPTIONS, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, pa
 import { SON_IN_LAW_OPTIONS, normalizeSonInLawType, spouseDisplayType } from '../utils/sonInLaw'
 import { hasCoord, fmtCoord, burialMapUrl } from '../utils/geo'
 import { childAdoptLabel } from '../utils/childAdoptDisplay'
-import { isDeceased } from '../utils/deceased'
 import { isDeceased, isMarkerOnlyDeceased } from '../utils/deceased'
 import AvatarCropper from '../components/AvatarCropper.vue'
 import HanziPicker from '../components/HanziPicker.vue'

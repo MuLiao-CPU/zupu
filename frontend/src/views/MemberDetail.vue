@@ -520,7 +520,6 @@ import { spouseDisplayType } from '../utils/sonInLaw'
 import { createMemberLabeler } from '../utils/memberLabel'
 import { burialMapUrl } from '../utils/geo'
 import { childAdoptLabel, childBirthParents, relationBirthParents } from '../utils/childAdoptDisplay'
-import { isDeceased } from '../utils/deceased'
 import { isDeceased, isMarkerOnlyDeceased } from '../utils/deceased'
 
 const buildId = __BUILD_ID__ || 'dev'
