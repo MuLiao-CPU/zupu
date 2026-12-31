@@ -50,11 +50,11 @@
       <el-col :xs="12" :sm="8" :md="6"><el-card shadow="hover"><div class="stat-num">{{ uniqueSurnames }}</div><div class="stat-label">字辈数</div></el-card></el-col>
       <el-col :xs="12" :sm="8" :md="6"><el-card shadow="hover"><div class="stat-num">{{ uniqueBranches }}</div><div class="stat-label">支系数</div></el-card></el-col>
       <el-col :xs="24" :sm="16" :md="12"><el-card shadow="hover">
-        <div class="stat-num oldest-gen">{{ stats.oldest_living_generation ? `第${stats.oldest_living_generation}世` : '—' }}<span v-if="stats.oldest_living_words && stats.oldest_living_words.length" class="oldest-word"> · {{ stats.oldest_living_words.join('、') }}字辈</span></div>
+        <div class="stat-num oldest-gen">{{ oldestLivingInfo.generation ? `第${oldestLivingInfo.generation}世` : '—' }}<span v-if="oldestLivingInfo.words && oldestLivingInfo.words.length" class="oldest-word"> · {{ oldestLivingInfo.words.join('、') }}字辈</span></div>
         <div class="stat-label">在世最高辈分</div>
         <div class="oldest-names">
-          <template v-if="stats.oldest_living_members && stats.oldest_living_members.length">
-            <span v-for="(m, i) in stats.oldest_living_members" :key="m.id"><span v-if="i">、</span><a class="oldest-name" @click="router.push('/member/' + m.id)">{{ m.name }}</a></span>
+          <template v-if="oldestLivingInfo.members && oldestLivingInfo.members.length">
+            <span v-for="(m, i) in oldestLivingInfo.members" :key="m.id"><span v-if="i">、</span><a class="oldest-name" @click="router.push('/member/' + m.id)">{{ m.name }}</a></span>
           </template>
           <span v-else>—</span>
         </div>
@@ -123,6 +123,7 @@ import { useRouter } from 'vue-router'
 import * as echarts from 'echarts'
 import api from '../api'
 import { branchCtx, branchScopeLabel, loadBranches } from '../utils/branchContext'
+import { oldestLiving } from '../utils/oldestLiving'
 
 const router = useRouter()
 
@@ -186,6 +187,7 @@ const occUnknownShown = computed(() => occScope.value === 'living' ? (stats.occu
 const hasOccupations = computed(() => occListShown.value.length > 0)
 function onOccScopeChange(v) { localStorage.setItem('occScope', v); renderCharts() }
 
+const oldestLivingInfo = computed(() => oldestLiving(members.value))
 const uniqueSurnames = computed(() => {
   if (stats.unique_surnames != null) return stats.unique_surnames
   return new Set(members.value.map(m => m.generation_word).filter(Boolean)).size

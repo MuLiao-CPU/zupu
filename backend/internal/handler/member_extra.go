@@ -787,69 +787,32 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 		h.DB.QueryRow(`SELECT COUNT(*) FROM branches`).Scan(&uniqueBranches)
 	}
 
-	// 在世最高辈分：房支范围内在世成员世代数最小者（辈分最高），附该辈全部在世人名与字辈
-	oldestGen := 0
-	oldestWords := []string{}
-	type oldestMember struct {
-		ID             int64  `json:"id"`
-		Name           string `json:"name"`
-		GenerationWord string `json:"generation_word"`
-	}
-	oldestMembers := []oldestMember{}
-	{
-		var minGen sql.NullInt64
-		h.DB.QueryRow(`SELECT MIN(generation) FROM members`+and(aliveCondSQL+" AND generation >= 1"), bargs...).Scan(&minGen)
-		if minGen.Valid {
-			oldestGen = int(minGen.Int64)
-			q := `SELECT id, COALESCE(NULLIF(name,''), COALESCE(surname,'')||COALESCE(given_name,'')), COALESCE(generation_word,'') FROM members WHERE ` + aliveCondSQL + ` AND generation = ?`
-			if bcond != "" {
-				q += " AND " + bcond
-			}
-			q += ` ORDER BY id`
-			args := append([]interface{}{oldestGen}, bargs...)
-			if rows, err := h.DB.Query(q, args...); err == nil {
-				wordSeen := map[string]bool{}
-				for rows.Next() {
-					var om oldestMember
-					if rows.Scan(&om.ID, &om.Name, &om.GenerationWord) == nil {
-						oldestMembers = append(oldestMembers, om)
-						if om.GenerationWord != "" && !wordSeen[om.GenerationWord] {
-							wordSeen[om.GenerationWord] = true
-							oldestWords = append(oldestWords, om.GenerationWord)
-						}
-					}
-				}
-				rows.Close()
-			}
-		}
-	}
+	// 在世最高辈分不在此返回：本接口公开（无需登录），姓名由看板登录后
+	// 用成员列表本地计算（frontend/src/utils/oldestLiving.js），避免未登录泄露在世者姓名。
 
 	c.JSON(http.StatusOK, gin.H{
-		"oldest_living_generation": oldestGen,
-		"oldest_living_words":      oldestWords,
-		"oldest_living_members":    oldestMembers,
-		"total":                    total + spouseCount,
-		"alive":                    alive + spouseAlive,
-		"deceased":                 (total - alive) + spouseDead,
-		"male":                     male,
-		"female":                   female,
-		"spouses":                  spouseCount,
-		"spouse_alive":             spouseAlive,
-		"spouse_deceased":          spouseDead,
-		"generations":              genStats,
-		"avg_lifespan":             avgLifespan,
-		"unique_surnames":          uniqueSurnames,
-		"unique_branches":          uniqueBranches,
-		"occupations":              occOut,
-		"occupation_total":         occTotal,
-		"occupation_unknown":       occUnknown,
-		"occupations_all":          occAllOut,
-		"occupation_total_all":     occAllTotal,
-		"occupation_unknown_all":   occAllUnknown,
-		"age_groups":               ageGroups,
-		"age_known":                ageKnown,
-		"age_unknown":              ageUnknown,
-		"avg_age":                  avgAge,
+		"total":                  total + spouseCount,
+		"alive":                  alive + spouseAlive,
+		"deceased":               (total - alive) + spouseDead,
+		"male":                   male,
+		"female":                 female,
+		"spouses":                spouseCount,
+		"spouse_alive":           spouseAlive,
+		"spouse_deceased":        spouseDead,
+		"generations":            genStats,
+		"avg_lifespan":           avgLifespan,
+		"unique_surnames":        uniqueSurnames,
+		"unique_branches":        uniqueBranches,
+		"occupations":            occOut,
+		"occupation_total":       occTotal,
+		"occupation_unknown":     occUnknown,
+		"occupations_all":        occAllOut,
+		"occupation_total_all":   occAllTotal,
+		"occupation_unknown_all": occAllUnknown,
+		"age_groups":             ageGroups,
+		"age_known":              ageKnown,
+		"age_unknown":            ageUnknown,
+		"avg_age":                avgAge,
 	})
 }
 

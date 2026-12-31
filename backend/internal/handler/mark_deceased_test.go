@@ -10,7 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func TestMarkDeceasedAndOldestLiving(t *testing.T) {
+func TestMarkDeceasedAndPublicStats(t *testing.T) {
 	h, database := newGenerationTestEnv(t)
 	database.Exec(`ALTER TABLE member_adoptions ADD COLUMN mother_spouse_id INTEGER DEFAULT 0`)
 	database.Exec(`ALTER TABLE spouses ADD COLUMN linked_member_id INTEGER DEFAULT 0`)
@@ -27,22 +27,22 @@ func TestMarkDeceasedAndOldestLiving(t *testing.T) {
 		(12, 4, '李', '李氏', '正配')`)
 	mustExec(t, database, `INSERT INTO member_adoptions (member_id, father_id, mother_spouse_id, kind) VALUES (5, 4, 12, '嗣父')`)
 
-	// 看板：在世最高辈分 = 18世敬字辈，两人；17世只有农历卒年不算在世
+	// 公开 stats（无需登录）不得返回在世最高辈分姓名/字辈：
+	// 看板登录后用成员列表本地计算（frontend/tests/oldestLiving.test.mjs）。
+	// 在世口径仍须统一：17世只有农历卒年不算在世 → alive 只含 18 世两人与 20 世子辈
+	// 与其在世配偶（11、12）共 6 人。
 	w := callHandler(h.Stats, httptest.NewRequest(http.MethodGet, "/api/members/stats", nil))
 	var stats map[string]interface{}
 	if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
 		t.Fatalf("stats 解析失败: %v %s", err, w.Body.String())
 	}
-	if stats["oldest_living_generation"].(float64) != 18 {
-		t.Fatalf("oldest_living_generation=%v want 18", stats["oldest_living_generation"])
+	for _, k := range []string{"oldest_living_generation", "oldest_living_words", "oldest_living_members"} {
+		if _, ok := stats[k]; ok {
+			t.Fatalf("公开 stats 不应含 %s: %s", k, w.Body.String())
+		}
 	}
-	members := stats["oldest_living_members"].([]interface{})
-	if len(members) != 2 {
-		t.Fatalf("oldest members=%v want 2人", members)
-	}
-	words := stats["oldest_living_words"].([]interface{})
-	if len(words) != 1 || words[0] != "敬" {
-		t.Fatalf("oldest words=%v want [敬]", words)
+	if stats["alive"].(float64) != 5 {
+		t.Fatalf("alive=%v want 5（17世农历卒不算在世）", stats["alive"])
 	}
 
 	era := func(table string, id int64) string {

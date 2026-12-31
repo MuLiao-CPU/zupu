@@ -2,6 +2,7 @@ package handler
 
 import (
 	"database/sql"
+	dbpkg "familytree/internal/db"
 	"net/http"
 	"strconv"
 	"strings"
@@ -68,26 +69,19 @@ func expandLinkedCounterparts(db *sql.DB, targets []deceasedTarget) []deceasedTa
 	for _, t := range targets {
 		add(t)
 	}
-	if !tableHasColumn(db, "spouses", "linked_member_id") {
-		return out
-	}
+	// 读时互证归一（与作者 1.4.8 一人两 ID 口径一致）：存量 linked_member_id
+	// 为空但互证成立的配偶记录也同步，不只查存量列。列不存在时归一为空表，
+	// 退化为不做同步（本批仍可独立合并）。
+	resolved := dbpkg.ResolveSpouseLinkedMembers(db)
 	for _, t := range targets {
 		if t.kind == "member" {
-			rows, err := db.Query(`SELECT id FROM spouses WHERE COALESCE(linked_member_id,0) = ?`, t.id)
-			if err == nil {
-				for rows.Next() {
-					var sid int64
-					if rows.Scan(&sid) == nil {
-						add(deceasedTarget{"spouse", sid})
-					}
+			for sid, mid := range resolved {
+				if mid == t.id {
+					add(deceasedTarget{"spouse", sid})
 				}
-				rows.Close()
 			}
-		} else {
-			var linked int64
-			if db.QueryRow(`SELECT COALESCE(linked_member_id,0) FROM spouses WHERE id = ?`, t.id).Scan(&linked) == nil {
-				add(deceasedTarget{"member", linked})
-			}
+		} else if mid := resolved[t.id]; mid > 0 {
+			add(deceasedTarget{"member", mid})
 		}
 	}
 	return out
@@ -210,15 +204,13 @@ func collectDeceasedAncestors(db *sql.DB, rootID int64) []deceasedTarget {
 			queue = append(queue, id)
 		}
 	}
+	resolved := dbpkg.ResolveSpouseLinkedMembers(db) // 同 expand：读时互证归一
 	addSpouse := func(id int64) {
 		if id > 0 && !seenSpouse[id] {
 			seenSpouse[id] = true
 			targets = append(targets, deceasedTarget{"spouse", id})
 			// 配偶记录是族内成员时，其先辈一并向上
-			var linked int64
-			if tableHasColumn(db, "spouses", "linked_member_id") && db.QueryRow(`SELECT COALESCE(linked_member_id,0) FROM spouses WHERE id = ?`, id).Scan(&linked) == nil {
-				addMember(linked)
-			}
+			addMember(resolved[id])
 		}
 	}
 	for len(queue) > 0 {
