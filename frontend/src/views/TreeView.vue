@@ -1,8 +1,6 @@
 <template>
   <div class="tree-view">
     <div class="toolbar">
-      <el-input v-model="search" placeholder="搜索姓名/字号" clearable style="width: 220px" @keyup.enter="doSearch" />
-      <el-button type="primary" @click="doSearch">定位</el-button>
       <MemberSearchLocate :members="visibleMembers" :all-members="members" :branches="branches" width="220px" @select="locateMember" />
       <el-button @click="zoomIn">放大</el-button>
       <el-button @click="zoomOut">缩小</el-button>
@@ -336,7 +334,6 @@ function portraitSrc(url) {
   if (portraitLoad.value === 'full') return url
   return `/api/thumbnail?path=${encodeURIComponent(url)}&size=120&v=${buildId}`
 }
-const search = ref('')
 const wrap = ref(null)
 const svg = ref(null)
 const viewportG = ref(null)
@@ -1663,24 +1660,6 @@ async function convertDate() {
     editForm.birth_gregorian = d
     editForm.birth_lunar = data.lunar; editForm.birth_ganzhi = data.ganzhi; editForm.birth_era = data.era + data.eraYear
     ElMessage.success(`农历：${data.lunar}`)
-  }
-}
-
-function doSearch() {
-  // 手机端：先让搜索框失焦收起键盘，避免键盘弹出压缩可视区导致定位偏、键盘收起后 resize 重置
-  if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
-  const kw = search.value.trim()
-  if (!kw) return
-  const target = visibleMembers.value.find(m => {
-    const name = m.name || (m.surname || '') + (m.given_name || '')
-    return name.includes(kw) || m.zi?.includes(kw) || m.hao?.includes(kw)
-  })
-  if (!target) { ElMessage.warning('未找到匹配成员'); return }
-  const node = (nodes.value.find(n => n.id === target.id && !n._adoptOut && !n._adoptCopy) || nodes.value.find(n => n.id === target.id))
-  if (node) {
-    // 定位：放大并把对应人物居中（不再直接打开资料卡）。
-    // 用统一的居中函数，避免 pan.y 漏乘 zoom 导致第一次点击错位、要点两下。
-    centerOnPoint(node.x, node.y + AVATAR / 2)
   }
 }
 
