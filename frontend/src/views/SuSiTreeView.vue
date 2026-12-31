@@ -53,13 +53,13 @@
         </defs>
         <g :transform="`translate(${pan.x},${pan.y}) scale(${zoom})`">
           <!-- 連線（先畫線，後畫節點） -->
-          <g v-for="(c, i) in connections" :key="'c' + i">
+          <g v-for="(c, i) in visibleConnections" :key="'c' + i">
             <path :d="c.d" stroke="#8c5a3c" stroke-width="1.4" fill="none" />
           </g>
           <!-- 外纪/内纪分界线 -->
           <line v-if="waijiBoundaryY" :x1="SIDE_MARGIN" :x2="contentW - SIDE_MARGIN" :y1="waijiBoundaryY" :y2="waijiBoundaryY" stroke="#8c5a3c" stroke-width="1.2" stroke-dasharray="8,4" opacity="0.5" />
           <!-- 節點 -->
-          <g v-for="n in layoutNodes" :key="n._uid || n.id" class="s-node-group"
+          <g v-for="n in visibleNodes" :key="n._uid || n.id" class="s-node-group"
              :class="{ 'is-dead': n.dead, 'is-daughter': Number(n.gender) === 2 }"
              :data-mid="n.id" :data-copy="(n._adoptOut || n._adoptCopy) ? 1 : 0"
              :data-parent-mid="n._parentMid || 0" :data-gender="n.gender" :data-dead="n.dead ? 1 : 0">
@@ -142,7 +142,7 @@
             </g>
           </g>
           <!-- 失考 / 無嗣 標注：節點框右側豎排文字（框底色仍按性別/生死） -->
-          <g v-for="n in annotNodes" :key="'mk' + (n._uid || n.id)" class="annot-group"
+          <g v-for="n in visibleAnnots" :key="'mk' + (n._uid || n.id)" class="annot-group"
              :data-mid="n.id" :data-copy="(n._adoptOut || n._adoptCopy) ? 1 : 0">
             <text v-for="(col, ci) in n._mkCols" :key="ci">
               <tspan v-for="(ch, li) in col" :key="li"
@@ -203,7 +203,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, nextTick } from 'vue'
+import { ref, reactive, computed, onMounted, nextTick, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
@@ -212,6 +212,8 @@ import BiographyPopup from '../components/BiographyPopup.vue'
 import { exportHighResPng, exportVectorSvg, exportPrintPDF, exportInfiniteCanvasPdf, infiniteCanvasPdfMessage } from '../utils/treeExport'
 import PrintExportDialog from '../components/PrintExportDialog.vue'
 import { rowsFromNodes } from '../utils/printPaging'
+import { viewRectFromPanZoom, filterVisible, filterVisibleEdges } from '../utils/treeViewport'
+import { pathBounds } from '../utils/svgBounds'
 import { branchCtx } from '../utils/branchContext'
 import FontPicker from '../components/FontPicker.vue'
 import { treeFontActive, treeFontStyle } from '../utils/treeFonts'
@@ -253,6 +255,11 @@ const exporting = ref(false)
 
 // ===== 分页打印（A3/A4 · 卷轴）=====
 const printDlgVisible = ref(false)
+const exportAll = ref(false) // 导出/分页打印期间临时全量渲染（关闭视口裁剪）
+const printFullMode = ref(false) // 分页打印对话框打开期间保持全量（克隆 SVG/收集包围盒需全部节点）
+watch(printDlgVisible, (open) => {
+  if (!open && printFullMode.value) { printFullMode.value = false; exportAll.value = false }
+})
 const printRows = computed(() => {
   const items = layoutNodes.value || []
   const wj = items.filter(n => n.record_type === '外纪')
@@ -877,6 +884,27 @@ const contentBox = computed(() => tree.value.box || null)
 const annotNodes = computed(() => layoutNodes.value.filter(n => n.subAnnot))
 const connections = computed(() => tree.value.connections)
 
+// ===== 视野内渲染（虚拟化，与宝塔式/垂吊同一套 viewRect 口径）=====
+// 1800 人时垂丝图整树挂 DOM 是几万 SVG 节点；只渲染视野+四周留白内的
+// 节点（含左侧配偶框/右侧标注延伸）/连线/标注。导出与分页打印 exportAll 全量。
+const viewRect = computed(() => viewRectFromPanZoom({
+  panX: pan.x, panY: pan.y, zoom: zoom.value, viewW: svgW.value || 1400, viewH: svgH.value || 900
+}))
+const visibleNodes = computed(() => filterVisible(layoutNodes.value, viewRect.value, (n) => ({
+  x0: n.x - (n.spouseNodes ? n.spouseNodes.length : 0) * NODE_W - 12,
+  x1: n.x + NODE_W + (n._mkCols && n._mkCols.length ? n._mkCols.length * 15 + 20 : 12),
+  y0: n.y - 12,
+  y1: n.y + NODE_H + 12
+}), exportAll.value))
+const connectionBoxes = computed(() => connections.value.map((c) => pathBounds(c.d)))
+const visibleConnections = computed(() =>
+  filterVisibleEdges(connections.value, connectionBoxes.value, viewRect.value, exportAll.value))
+const visibleAnnots = computed(() => filterVisible(annotNodes.value, viewRect.value, (n) => {
+  const cols = (n._mkCols && n._mkCols.length) || 1
+  const rows = (n._mkCols && n._mkCols[0] ? n._mkCols[0].length : 0) + 1
+  return { x0: n.x + NODE_W, x1: n.x + NODE_W + 10 + cols * 15 + 10, y0: n.y - 4, y1: n.y + 12 + rows * 12 + 8 }
+}, exportAll.value))
+
 // ===== 方位快捷添加（公共组件 QuickAddAround + utils/quickAdd，与宝塔式同一套） =====
 const quickSetting = useQuickAddSetting()
 const { enabled: quickAddEnabled, settings: quickSettings } = quickSetting
@@ -1130,8 +1158,21 @@ function pngActualDpi(r) {
 // 导出分档：PNG 高清、矢量 SVG（可选内嵌字体）、打印 PDF
 async function doExport(cmd) {
   if (exporting.value) return
-  if (cmd === 'pagedPrint') { printDlgVisible.value = true; return }
+  if (cmd === 'pagedPrint') {
+    if (printDlgVisible.value) return
+    // 分页打印读当前 DOM 克隆 SVG：先切全量渲染并等两帧，再开对话框
+    printFullMode.value = true
+    exportAll.value = true
+    await nextTick()
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    printDlgVisible.value = true
+    return
+  }
   exporting.value = true
+  const prevExportAll = exportAll.value
+  exportAll.value = true
+  await nextTick()
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
   try {
     if (cmd === 'png300') {
       const r = await exportHighResPng(svg.value, contentW.value, contentH.value, '蘇式垂絲圖-300dpi.png', '#f8f4e8', null, undefined, { treeFont: true })
@@ -1158,6 +1199,8 @@ async function doExport(cmd) {
     if (e && (e.code === 'FONT_NONE' || e.code === 'FONT_UNSUPPORTED')) ElMessage.warning(e.message)
     else ElMessage.error('导出失败：' + (e?.message || e))
   } finally {
+    exportAll.value = prevExportAll
+    await nextTick()
     exporting.value = false
   }
 }
