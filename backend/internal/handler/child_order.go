@@ -18,8 +18,10 @@ import (
 //     ——rank 是同性别内排行，只校正同性次序，不把儿子全排女儿前；
 //   - 入赘女婿不计长幼，恒排子女之后（标签保留），不参与手动排序。
 //
-// 树图/谱书共用：成员列表带 child_sort_order（生父名下手动序），
-// 前端 compareSiblings 同父时优先用它；嗣父页手动序只在详情页生效。
+// 树图/谱书共用：成员列表 / with-spouses 带 child_sort_order
+// （生父名下手动序，无生父时取生母名下），前端 compareSiblings
+// 同父（或同为无生父的同母）时优先用它；chuizhu 按挂靠父取序
+// 并在后端排序时优先手动序。嗣父页手动序只在详情页与垂珠挂靠处生效。
 
 func ensureChildOrderTable(db *sql.DB) {
 	db.Exec(`CREATE TABLE IF NOT EXISTS member_child_order (
@@ -128,17 +130,15 @@ func sortChildList(db *sql.DB, parentID int64, children []Member) {
 	copy(children, out)
 }
 
-// attachChildSortOrders 成员列表批量附加生父名下手动序（树图/谱书共用）。
-func attachChildSortOrders(db *sql.DB, members []Member) {
-	if len(members) == 0 {
-		return
-	}
+// childOrderMap 全量手动序：(parent_id, child_id) -> sort_order。
+func childOrderMap(db *sql.DB) map[[2]int64]int {
 	ensureChildOrderTable(db)
 	orders := map[[2]int64]int{}
 	rows, err := db.Query(`SELECT parent_id, child_id, sort_order FROM member_child_order`)
 	if err != nil {
-		return
+		return orders
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var pid, cid int64
 		var ord int
@@ -146,9 +146,29 @@ func attachChildSortOrders(db *sql.DB, members []Member) {
 			orders[[2]int64{pid, cid}] = ord
 		}
 	}
-	rows.Close()
+	return orders
+}
+
+// attachChildSortOrders 成员列表批量附加手动序（树图/谱书共用）：
+// 生父名下优先；无生父（女儿系/生母单独挂树，含 father_id 误写女性
+// 后续会被规范化为生母的情形由调用方在规范化前附加）时取生母名下。
+func attachChildSortOrders(db *sql.DB, members []Member) {
+	if len(members) == 0 {
+		return
+	}
+	orders := childOrderMap(db)
+	if len(orders) == 0 {
+		return
+	}
 	for i := range members {
-		if ord, ok := orders[[2]int64{members[i].FatherID, members[i].ID}]; ok {
+		parentID := members[i].FatherID
+		if parentID == 0 {
+			parentID = members[i].MotherID
+		}
+		if parentID == 0 {
+			continue
+		}
+		if ord, ok := orders[[2]int64{parentID, members[i].ID}]; ok {
 			v := ord
 			members[i].ChildSortOrder = &v
 		}

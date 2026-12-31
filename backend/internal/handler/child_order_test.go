@@ -123,3 +123,145 @@ func TestChildrenSeniorityOrder(t *testing.T) {
 		}
 	}
 }
+
+// child_sort_order 补齐 with-spouses 与 chuizhu（虚构数据）：
+// 父1 子2长子/3次子/4三子，手动序保存 [4,2]（3 无手动序接后）。
+// with-spouses 带序；垂珠后端排序手动优先且关系格随手动序（4 作长子）。
+func TestChildSortOrderWithSpousesAndChuiZhu(t *testing.T) {
+	h, database := newGenerationTestEnv(t)
+	mustExec(t, database, `INSERT INTO members (id, generation, surname, given_name, name, gender, father_id, rank, record_type, clan_type) VALUES
+		(1, 1, '某', '父甲', '某父甲', 1, 0, '', '内纪', '本生'),
+		(2, 2, '某', '子甲', '某子甲', 1, 1, '长子', '内纪', '本生'),
+		(3, 2, '某', '子乙', '某子乙', 1, 1, '次子', '内纪', '本生'),
+		(4, 2, '某', '子丙', '某子丙', 1, 1, '三子', '内纪', '本生')`)
+	ensureChildOrderTable(database)
+	mustExec(t, database, `INSERT INTO member_child_order (parent_id, child_id, sort_order) VALUES (1, 4, 0), (1, 2, 1)`)
+
+	w := callHandler(h.ListWithSpouses, httptest.NewRequest(http.MethodGet, "/api/members/with-spouses", nil))
+	var list []MemberWithSpouseList
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("with-spouses 解析失败: %v %s", err, w.Body.String())
+	}
+	orders := map[int64]*int{}
+	for _, m := range list {
+		orders[m.ID] = m.ChildSortOrder
+	}
+	if orders[4] == nil || *orders[4] != 0 || orders[2] == nil || *orders[2] != 1 || orders[3] != nil {
+		t.Fatalf("with-spouses child_sort_order 不对: 4=%v 2=%v 3=%v", orders[4], orders[2], orders[3])
+	}
+
+	w = callHandler(h.ListChuiZhu, httptest.NewRequest(http.MethodGet, "/api/members/chuizhu", nil))
+	var resp ChuiZhuResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("chuizhu 解析失败: %v %s", err, w.Body.String())
+	}
+	var gen2 []ChuiZhuMember
+	for _, pg := range resp.Pages {
+		for _, g := range pg.Generations {
+			if g.Gen == 2 {
+				gen2 = append(gen2, g.Members...)
+			}
+		}
+	}
+	if len(gen2) != 3 || gen2[0].ID != 4 || gen2[1].ID != 2 || gen2[2].ID != 3 {
+		t.Fatalf("垂珠手动序应为 [4 2 3]，got %+v", gen2)
+	}
+	if gen2[0].ChildSortOrder == nil || *gen2[0].ChildSortOrder != 0 ||
+		gen2[1].ChildSortOrder == nil || *gen2[1].ChildSortOrder != 1 ||
+		gen2[2].ChildSortOrder != nil {
+		t.Fatalf("垂珠 child_sort_order 不对: %+v", gen2)
+	}
+	// 关系格随手动序：4 长子、2 次子、3 三子（父名 + 排行）
+	wantRel := []string{"長子", "次子", "三子"} // 垂珠关系格用繁体長
+	for i, m := range gen2 {
+		if len(m.Rel) < len(wantRel[i]) || m.Rel[len(m.Rel)-len(wantRel[i]):] != wantRel[i] {
+			t.Fatalf("垂珠关系格[%d]=%q want 以 %q 结尾", i, m.Rel, wantRel[i])
+		}
+	}
+}
+
+// 无生父、只挂生母的子女：手动序存生母上下文，with-spouses/chuizhu 都带出。
+func TestChildSortOrderMotherOnly(t *testing.T) {
+	h, database := newGenerationTestEnv(t)
+	mustExec(t, database, `INSERT INTO members (id, generation, surname, given_name, name, gender, father_id, mother_id, rank, record_type, clan_type) VALUES
+		(10, 1, '某', '母甲', '某母甲', 2, 0, 0, '', '内纪', '本生'),
+		(11, 2, '某', '子甲', '某子甲', 1, 0, 10, '长子', '内纪', '本生'),
+		(12, 2, '某', '子乙', '某子乙', 1, 0, 10, '次子', '内纪', '本生')`)
+	ensureChildOrderTable(database)
+	mustExec(t, database, `INSERT INTO member_child_order (parent_id, child_id, sort_order) VALUES (10, 12, 0), (10, 11, 1)`)
+
+	w := callHandler(h.ListWithSpouses, httptest.NewRequest(http.MethodGet, "/api/members/with-spouses", nil))
+	var list []MemberWithSpouseList
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	orders := map[int64]*int{}
+	for _, m := range list {
+		orders[m.ID] = m.ChildSortOrder
+	}
+	if orders[12] == nil || *orders[12] != 0 || orders[11] == nil || *orders[11] != 1 {
+		t.Fatalf("生母上下文 child_sort_order 不对: 12=%v 11=%v", orders[12], orders[11])
+	}
+
+	w = callHandler(h.ListChuiZhu, httptest.NewRequest(http.MethodGet, "/api/members/chuizhu", nil))
+	var resp ChuiZhuResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	var gen2 []ChuiZhuMember
+	for _, pg := range resp.Pages {
+		for _, g := range pg.Generations {
+			if g.Gen == 2 {
+				gen2 = append(gen2, g.Members...)
+			}
+		}
+	}
+	if len(gen2) != 2 || gen2[0].ID != 12 || gen2[1].ID != 11 {
+		t.Fatalf("垂珠生母挂靠手动序应为 [12 11]，got %+v", gen2)
+	}
+}
+
+// 过继双上下文（虚构）：子2 生父1、嗣父3；嗣父页手动序 [4,2]、生父页 [2]。
+// 垂珠本人挂嗣父取嗣父上下文序（1），生父下出继副本取生父上下文序（0）。
+func TestChildSortOrderChuiZhuAdoptContexts(t *testing.T) {
+	h, database := newGenerationTestEnv(t)
+	mustExec(t, database, `INSERT INTO members (id, generation, surname, given_name, name, gender, father_id, rank, record_type, clan_type) VALUES
+		(1, 1, '某', '生父甲', '某生父甲', 1, 0, '', '内纪', '本生'),
+		(3, 1, '某', '嗣父甲', '某嗣父甲', 1, 0, '', '内纪', '本生'),
+		(2, 2, '某', '子甲', '某子甲', 1, 1, '长子', '内纪', '嗣子'),
+		(4, 2, '某', '子乙', '某子乙', 1, 3, '长子', '内纪', '本生')`)
+	mustExec(t, database, `INSERT INTO member_adoptions (member_id, father_id, kind) VALUES (2, 3, '嗣父')`)
+	ensureChildOrderTable(database)
+	mustExec(t, database, `INSERT INTO member_child_order (parent_id, child_id, sort_order) VALUES (3, 4, 0), (3, 2, 1), (1, 2, 0)`)
+
+	w := callHandler(h.ListChuiZhu, httptest.NewRequest(http.MethodGet, "/api/members/chuizhu", nil))
+	var resp ChuiZhuResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	var self, outCopy *ChuiZhuMember
+	for _, pg := range resp.Pages {
+		for _, g := range pg.Generations {
+			for i := range g.Members {
+				m := &g.Members[i]
+				if m.ID != 2 {
+					continue
+				}
+				if m.OutCopy {
+					outCopy = m
+				} else {
+					self = m
+				}
+			}
+		}
+	}
+	if self == nil || outCopy == nil {
+		t.Fatalf("垂珠应同时有本人与出继副本: self=%v out=%v", self, outCopy)
+	}
+	if self.ChildSortOrder == nil || *self.ChildSortOrder != 1 {
+		t.Fatalf("本人应取嗣父上下文序 1，got %v", self.ChildSortOrder)
+	}
+	if outCopy.ChildSortOrder == nil || *outCopy.ChildSortOrder != 0 {
+		t.Fatalf("出继副本应取生父上下文序 0，got %v", outCopy.ChildSortOrder)
+	}
+}

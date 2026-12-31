@@ -250,12 +250,10 @@
             <!-- 养/义/嗣子女：类型标签之外生父母名字也显示 -->
             <span class="child-sub" v-for="bp in childBirthParentsFor(ch)" :key="bp.label">{{ bp.label }} <span v-if="bp.memberId || bp.spouseId" class="clickable" @click="bp.memberId ? goMember(bp.memberId) : goSpouse(bp.spouseId)">{{ bp.name }}</span><span v-else>{{ bp.name }}</span></span>
             <el-tag v-if="ch.child_adopt_kind" size="small" :type="ch.child_adopt_kind === '出继' ? 'info' : 'warning'" style="margin-left:6px">{{ childAdoptLabel(ch) }}</el-tag>
-            <span class="child-sub">{{ ch.generation_word ? `字辈${ch.generation_word}` : '' }} {{ genderText(ch.gender) }}</span>
             <span v-if="canEdit() && ch.child_adopt_kind !== '入赘'" class="child-move">
               <el-button size="small" text :disabled="ci === 0" title="上移" @click="moveChild(ci, -1)">↑</el-button>
               <el-button size="small" text :disabled="ci >= lastMovableChildIdx" title="下移" @click="moveChild(ci, 1)">↓</el-button>
             </span>
-            <el-tag v-if="ch.child_adopt_kind" size="small" :type="ch.child_adopt_kind === '出继' ? 'info' : 'warning'" style="margin-left:6px">{{ ch.child_adopt_kind === '出继' ? '出继' : (ch.child_adopt_kind === '养父' || ch.child_adopt_kind === '养母' ? (ch.gender === 2 ? '义女' : '义子') : (ch.gender === 2 ? '嗣女' : '嗣子')) }}</el-tag>
             <el-tag v-if="childSideLabel(ch)" size="small" :type="ch.lineage_side === '嗣父' ? 'warning' : 'info'" style="margin-left:6px">{{ childSideLabel(ch) }}</el-tag>
           </div>
           <!-- 承嗣祖辈名下：嗣孙Y（多位用「、」） -->
@@ -517,7 +515,7 @@ import { sortSpousesByOrder, spouseStatusLabel, spouseStatusAuto, spouseOrderNo,
 import { spouseDisplayType } from '../utils/sonInLaw'
 import { createMemberLabeler } from '../utils/memberLabel'
 import { burialMapUrl } from '../utils/geo'
-import { childAdoptLabel, childBirthParents, relationBirthParents } from '../utils/childAdoptDisplay'
+import { childAdoptLabel, childBirthParents, relationBirthParents, childSeniorityMap } from '../utils/childAdoptDisplay'
 
 const buildId = __BUILD_ID__ || 'dev'
 const acctPw = ref({ visible: false, name: '', password: '' })
@@ -602,20 +600,8 @@ const spouses = ref([])
 const children = ref([])
 // 子女长幼：同性别内按当前列表顺序计数（入赘女婿不计长幼、排最后），
 // 拖动后标签即时重算。顺序后端已排（手动优先、自动长幼），此处只标称谓。
-const CN_NUM = ['长', '次', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二', '十三', '十四', '十五', '十六', '十七', '十八', '十九', '二十']
-const childSeniorityMap = computed(() => {
-  const count = { 1: 0, 2: 0, 0: 0 }
-  const map = {}
-  for (const ch of children.value) {
-    if (ch.child_adopt_kind === '入赘') continue
-    const g = ch.gender === 1 ? 1 : ch.gender === 2 ? 2 : 0
-    count[g]++
-    const n = CN_NUM[count[g] - 1] || String(count[g])
-    map[ch.id] = g === 1 ? `${n}子` : g === 2 ? `${n}女` : `行${n}`
-  }
-  return map
-})
-function childSeniority(ch) { return childSeniorityMap.value[ch.id] || '' }
+const childSeniorityById = computed(() => childSeniorityMap(children.value))
+function childSeniority(ch) { return childSeniorityById.value[ch.id] || '' }
 const lastMovableChildIdx = computed(() => {
   let last = -1
   children.value.forEach((ch, i) => { if (ch.child_adopt_kind !== '入赘') last = i })

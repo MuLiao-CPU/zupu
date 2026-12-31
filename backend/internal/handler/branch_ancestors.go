@@ -240,8 +240,8 @@ func branchScopeWithAncestors(c *gin.Context, db *sql.DB) (scopeIDs []int64, anc
 }
 
 // AdoptionDualHang / RuzhuiHangFatherInLaw 显示开关读取（默认开）。
-// 开关设置界面见前批 PR；本批独立合并时缺设置按默认开，
-// 前批合入后同键生效，祖先链口径随开关走。
+// 本批独立合并时无设置界面、缺设置按默认开（与前端本地补链默认一致）；
+// 若后续合入开关设置批，后端同键生效，前端本地补链需同步传 opts。
 func AdoptionDualHang(db *sql.DB) bool {
 	return getSetting(db, "adoption_dual_hang") != "false"
 }

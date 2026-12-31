@@ -90,6 +90,18 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 		members = append(members, MemberWithSpouseList{Member: m, Spouses: spouses})
 	}
 
+	// 手动长幼序（详情页拖动保存）：树图/谱书 compareSiblings 同父优先用。
+	// 在父母字段规范化前附加，father_id 误写女性时按该母亲上下文取序。
+	{
+		ms := make([]Member, len(members))
+		for i := range members {
+			ms[i] = members[i].Member
+		}
+		attachChildSortOrders(h.DB, ms)
+		for i := range members {
+			members[i].Member.ChildSortOrder = ms[i].ChildSortOrder
+		}
+	}
 	// 只读生父名（下拉/候选标签区分同名同辈用）
 	ptrs := make([]*Member, len(members))
 	for i := range members {

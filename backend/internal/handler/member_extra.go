@@ -82,7 +82,8 @@ func (h *MemberHandler) Children(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 	children, err := childrenOf(h.DB, id)
 	if err != nil {
-		return nil, err
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	applyMemberBioTexts(children, memberBioTextMap(h.DB))
 	applyParentRefFixList(h.DB, children) // 父母字段规范化（只改响应）
@@ -92,7 +93,8 @@ func (h *MemberHandler) Children(c *gin.Context) {
 }
 
 // childrenOf 子女栏成员（含过继/出继/入赘女婿，女婿排尾）。
-// 长幼手动排序在子女排序批补齐，本批保持原有性别/id 顺序。
+// 子女集合/标签口径不变（作者统一口径）；返回前按长幼排序
+// （手动序优先、自动长幼兜底、入赘恒排尾，见 child_order.go）。
 func childrenOf(db *sql.DB, id int64) ([]Member, error) {
 	h := &MemberHandler{DB: db}
 	// 关联成员读时归一：本次请求只解析一次，后面唯一配偶判断/过继挂靠/
@@ -270,6 +272,7 @@ func childrenOf(db *sql.DB, id int64) ([]Member, error) {
 			children = append(children, m)
 		}
 	}
+	sortChildList(db, id, children)
 	return children, nil
 }
 
@@ -867,94 +870,4 @@ func birthYearOf(s string) int {
 		}
 	}
 	return 0
-}
-
-// ruzhuiHangInfo 入赘挂岳父推断结果（显示层，不改数据）。
-type ruzhuiHangInfo struct {
-	WifeID        int64
-	FatherInLawID int64
-}
-
-// ruzhuiHangFromDB 推断全部赘婿的妻与岳父：口径与作者前端 decorateRuzhuiHang 一致——
-// clan_type 标入赘的男性，妻靠其子女 mother_id 指向的本谱女性推断（子女最多者，
-// 并列取 id 小者）；已有本谱生父/生母者不挂（维持原挂法）。
-func ruzhuiHangFromDB(db *sql.DB) map[int64]ruzhuiHangInfo {
-	out := map[int64]ruzhuiHangInfo{}
-	rows, err := db.Query(`SELECT id, COALESCE(clan_type,''), COALESCE(father_id,0), COALESCE(mother_id,0), gender FROM members`)
-	if err != nil {
-		return out
-	}
-	type person struct {
-		clanType string
-		fatherID int64
-		motherID int64
-		gender   int
-	}
-	byID := map[int64]person{}
-	var silIDs []int64
-	for rows.Next() {
-		var id, fid, mid int64
-		var ct string
-		var gender int
-		if err := rows.Scan(&id, &ct, &fid, &mid, &gender); err != nil {
-			continue
-		}
-		byID[id] = person{ct, fid, mid, gender}
-		if gender == 1 && isRuzhuiClanType(ct) {
-			silIDs = append(silIDs, id)
-		}
-	}
-	rows.Close()
-	if len(silIDs) == 0 {
-		return out
-	}
-	// 子女 mother_id 计数：father_id = 赘婿
-	counts := map[int64]map[int64]int{}
-	crows, err := db.Query(`SELECT COALESCE(father_id,0), COALESCE(mother_id,0) FROM members WHERE COALESCE(father_id,0) > 0 AND COALESCE(mother_id,0) > 0`)
-	if err != nil {
-		return out
-	}
-	for crows.Next() {
-		var fid, mid int64
-		if err := crows.Scan(&fid, &mid); err != nil {
-			continue
-		}
-		if counts[fid] == nil {
-			counts[fid] = map[int64]int{}
-		}
-		counts[fid][mid]++
-	}
-	crows.Close()
-	for _, silID := range silIDs {
-		self := byID[silID]
-		if _, ok := byID[self.fatherID]; self.fatherID > 0 && ok {
-			continue
-		}
-		if _, ok := byID[self.motherID]; self.motherID > 0 && ok {
-			continue
-		}
-		var wifeID int64
-		best := 0
-		for mid, n := range counts[silID] {
-			w, ok := byID[mid]
-			if !ok || w.gender != 2 {
-				continue
-			}
-			if n > best || (n == best && (wifeID == 0 || mid < wifeID)) {
-				best, wifeID = n, mid
-			}
-		}
-		if wifeID == 0 {
-			continue
-		}
-		fil := byID[wifeID].fatherID
-		if fil <= 0 || fil == silID {
-			continue
-		}
-		if _, ok := byID[fil]; !ok {
-			continue
-		}
-		out[silID] = ruzhuiHangInfo{WifeID: wifeID, FatherInLawID: fil}
-	}
-	return out
 }

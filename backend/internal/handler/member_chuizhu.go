@@ -54,21 +54,21 @@ type ChuiZhuMember struct {
 	BirthKnown        bool            `json:"birth_known"`
 	DeathKnown        bool            `json:"death_known"`
 	BurialKnown       bool            `json:"burial_known"`
-	BirthStr          string          `json:"birth_str"`               // 已格式化生（如「生雍正十年…」），未詳為空
-	DeathStr          string          `json:"death_str"`               // 已格式化殊（如「殊民國十年」），未詳為空
-	Adopt             string          `json:"adopt"`                   // 出繼/入繼/養子/嗣孫 說明（嗣父、養父、嗣祖）
-	AdoptSons         string          `json:"adopt_sons"`              // 本人是嗣父/養父/嗣祖：嗣子某某、養子某某、嗣孫某某
-	AdoptChildren     string          `json:"adopt_children"`          // 承嗣子计数：嗣子N／养子N
-	AdoptSonList      []ChuiZhuSon    `json:"adopt_son_list"`          // 承嗣子列表（名 + id + 关系 id/稳定键）
-	AdoptSunChildren  string          `json:"adopt_sun_children"`      // 承嗣孙计数：嗣孙N（嗣祖关系，不重挂树）
-	AdoptSunList      []ChuiZhuSon    `json:"adopt_sun_list"`          // 承嗣孙列表（名 + id + 关系 id/稳定键）
-	AdoptRelID        int64           `json:"adopt_rel_id,omitempty"`  // 本人这段出继/入继/嗣孙对应的 member_adoptions.id
-	AdoptRelKey       string          `json:"adopt_rel_key,omitempty"` // 本人这段过继关系的稳定键
-	UID               string          `json:"uid"`                     // 渲染用唯一键（出繼副本與本人同 id）
-	OutCopy           bool            `json:"out_copy"`                // 生父欄的「出繼」副本：只寫一句出繼說明
-	LineageSide       string          `json:"lineage_side"`            // 兼容字段：兼祧子女归属（生父/嗣父）
-	LineageAdoptionID int64           `json:"lineage_adoption_id"`     // 兼祧子女按房归属（0=本房，>0=member_adoptions.id）
-	DirectAncestor    bool            `json:"direct_ancestor,omitempty"` // 房支外补的直系祖先（include_ancestors=1 时）
+	BirthStr          string          `json:"birth_str"`                  // 已格式化生（如「生雍正十年…」），未詳為空
+	DeathStr          string          `json:"death_str"`                  // 已格式化殊（如「殊民國十年」），未詳為空
+	Adopt             string          `json:"adopt"`                      // 出繼/入繼/養子/嗣孫 說明（嗣父、養父、嗣祖）
+	AdoptSons         string          `json:"adopt_sons"`                 // 本人是嗣父/養父/嗣祖：嗣子某某、養子某某、嗣孫某某
+	AdoptChildren     string          `json:"adopt_children"`             // 承嗣子计数：嗣子N／养子N
+	AdoptSonList      []ChuiZhuSon    `json:"adopt_son_list"`             // 承嗣子列表（名 + id + 关系 id/稳定键）
+	AdoptSunChildren  string          `json:"adopt_sun_children"`         // 承嗣孙计数：嗣孙N（嗣祖关系，不重挂树）
+	AdoptSunList      []ChuiZhuSon    `json:"adopt_sun_list"`             // 承嗣孙列表（名 + id + 关系 id/稳定键）
+	AdoptRelID        int64           `json:"adopt_rel_id,omitempty"`     // 本人这段出继/入继/嗣孙对应的 member_adoptions.id
+	AdoptRelKey       string          `json:"adopt_rel_key,omitempty"`    // 本人这段过继关系的稳定键
+	UID               string          `json:"uid"`                        // 渲染用唯一键（出繼副本與本人同 id）
+	OutCopy           bool            `json:"out_copy"`                   // 生父欄的「出繼」副本：只寫一句出繼說明
+	LineageSide       string          `json:"lineage_side"`               // 兼容字段：兼祧子女归属（生父/嗣父）
+	LineageAdoptionID int64           `json:"lineage_adoption_id"`        // 兼祧子女按房归属（0=本房，>0=member_adoptions.id）
+	DirectAncestor    bool            `json:"direct_ancestor,omitempty"`  // 房支外补的直系祖先（include_ancestors=1 时）
 	ChildSortOrder    *int            `json:"child_sort_order,omitempty"` // 挂靠父名下手动长幼序（详情页拖动保存；无手动序不返回）
 }
 
@@ -130,6 +130,7 @@ type chuiZhuNode struct {
 	outCopy                                             bool         // 生父栏里的「出继」副本：只写一句出继说明
 	directAncestor                                      bool         // 房支外补的直系祖先（include_ancestors 时）
 	childSortOrder                                      *int         // 挂靠父名下手动长幼序（member_child_order）
+	hangParentID                                        int64        // 实际挂靠父（建树后赋值；手动序只在同挂靠父内比较）
 	adoptedIn                                           bool         // 本人是被这一家过继/收养进来的（算嗣子/养子，不算生子）
 	adoptedAsZu                                         bool         // 生父在谱外时挂到承嗣祖辈名下的嗣孙（挂树用；不改世代）
 	birthOut                                            bool         // 生父在谱外（father_id=0 且有 birthFatherText）；用于嗣祖「收养」口径
@@ -567,6 +568,20 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			cp.outCopy = true
 			cp.adoptedIn = false // 对生父来说他是亲生的（只是出继出去了）
 			bioParent.children = append(bioParent.children, &cp)
+		}
+	}
+	// 手动长幼序：按实际挂靠父取（生父下出继副本取生父上下文、
+	// 承嗣父下本人取承嗣父上下文，与详情页各页保存口径一致）。
+	{
+		orders := childOrderMap(h.DB)
+		for _, p := range nodes {
+			for _, c := range p.children {
+				c.hangParentID = p.id
+				if ord, ok := orders[[2]int64{p.id, c.id}]; ok {
+					v := ord
+					c.childSortOrder = &v
+				}
+			}
 		}
 	}
 	for _, n := range nodes {
@@ -1429,6 +1444,20 @@ func rankNumFor(rank string) int {
 
 func sortChildren(nodes []*chuiZhuNode) {
 	sort.SliceStable(nodes, func(i, j int) bool {
+		// 手动长幼序优先（同挂靠父内）：有手动序者在前，按保存序排；
+		// 无手动序者接后走原排行/出生/id 口径（作者口径不变）。
+		if nodes[i].hangParentID != 0 && nodes[i].hangParentID == nodes[j].hangParentID {
+			oi, oj := nodes[i].childSortOrder, nodes[j].childSortOrder
+			if oi != nil && oj != nil && *oi != *oj {
+				return *oi < *oj
+			}
+			if oi != nil && oj == nil {
+				return true
+			}
+			if oi == nil && oj != nil {
+				return false
+			}
+		}
 		ri, rj := rankNumFor(nodes[i].rank), rankNumFor(nodes[j].rank)
 		if ri != rj {
 			if ri == 0 {
