@@ -46,13 +46,84 @@ type deceasedTarget struct {
 }
 
 type markResult struct {
-	Updated        int  `json:"updated"`
-	Skipped        int  `json:"skipped"`
-	MembersUpdated int  `json:"members_updated"`
-	SpousesUpdated int  `json:"spouses_updated"`
-	MembersSkipped int  `json:"members_skipped"`
-	SpousesSkipped int  `json:"spouses_skipped"`
-	DryRun         bool `json:"dry_run"`
+	Updated        int `json:"updated"`
+	Skipped        int `json:"skipped"`
+	MembersUpdated int `json:"members_updated"`
+	SpousesUpdated int `json:"spouses_updated"`
+	MembersSkipped int `json:"members_skipped"`
+	SpousesSkipped int `json:"spouses_skipped"`
+	// Excluded 房支理事无权处理的其他房支目标数（先辈在其他房支、一人两记录
+	// 的对应记录挂在其他房支名下等）：不写入，单独计数让前端明示。
+	Excluded        int  `json:"excluded"`
+	MembersExcluded int  `json:"members_excluded"`
+	SpousesExcluded int  `json:"spouses_excluded"`
+	DryRun          bool `json:"dry_run"`
+}
+
+// deceasedBranchScope 已故设置/撤销的房支写范围。
+//   - 理事长/超级管理员、无房支的理事（RoleElder 且 branch 为空）：不限制，bid=0。
+//   - 房支理事（RoleBranchElder），或带房支名的理事：只能写本房支，bid>0。
+//   - 上述受限角色但房支名为空/在 branches 表查不到（房支改名、被删、数据不一致）：
+//     ok=false，调用方必须 403 —— fail-closed，不能像 elderBranchID 的 0
+//     那样被当成「不限制」放行到全部房支（批量/先辈跨支写）。
+func deceasedBranchScope(c *gin.Context, db *sql.DB) (bid int64, ok bool) {
+	if !isElder(c) {
+		return 0, true
+	}
+	if c.GetString("role") == RoleElder && strings.TrimSpace(c.GetString("branch")) == "" {
+		return 0, true
+	}
+	bid = elderBranchID(c, db)
+	return bid, bid > 0
+}
+
+// deceasedScopeOr403 取写范围；受限角色解析不到房支时直接 403 并返回 ok=false。
+func deceasedScopeOr403(c *gin.Context, db *sql.DB) (bid int64, ok bool) {
+	bid, ok = deceasedBranchScope(c, db)
+	if !ok {
+		c.JSON(http.StatusForbidden, gin.H{"error": "房支理事未绑定有效房支，无权设置已故（请联系理事长核对账号房支）"})
+	}
+	return bid, ok
+}
+
+// deceasedTargetBranchID 目标所属房支：成员取自身 branch_id，
+// 配偶记录取所属成员的 branch_id。记录不存在时 ok=false。
+func deceasedTargetBranchID(db *sql.DB, t deceasedTarget) (bid int64, ok bool) {
+	var err error
+	if t.kind == "spouse" {
+		err = db.QueryRow(`SELECT COALESCE(m.branch_id,0) FROM spouses s JOIN members m ON m.id = s.member_id WHERE s.id = ?`, t.id).Scan(&bid)
+	} else {
+		err = db.QueryRow(`SELECT COALESCE(branch_id,0) FROM members WHERE id = ?`, t.id).Scan(&bid)
+	}
+	return bid, err == nil
+}
+
+// filterDeceasedTargetsByBranch bid>0 时只保留本房支目标，其他房支计入
+// res.Excluded 不写入；记录不存在的目标静默丢弃（与原有跳过不计一致）。
+// 必须在 expandLinkedCounterparts 之后调用：一人两记录的对应记录可能
+// 挂在其他房支成员名下，展开后同样要拦。
+func filterDeceasedTargetsByBranch(db *sql.DB, targets []deceasedTarget, bid int64, res *markResult) []deceasedTarget {
+	if bid == 0 {
+		return targets
+	}
+	kept := targets[:0]
+	for _, t := range targets {
+		tbid, exists := deceasedTargetBranchID(db, t)
+		if !exists {
+			continue
+		}
+		if tbid != bid {
+			res.Excluded++
+			if t.kind == "member" {
+				res.MembersExcluded++
+			} else {
+				res.SpousesExcluded++
+			}
+			continue
+		}
+		kept = append(kept, t)
+	}
+	return kept
 }
 
 // expandLinkedCounterparts 一人两记录（族内成员同时有配偶记录）同步：
@@ -89,9 +160,9 @@ func expandLinkedCounterparts(db *sql.DB, targets []deceasedTarget) []deceasedTa
 
 // applyMarkDeceased 事务内把目标中仍在世（卒年四列皆空）者设 death_era='已故'；
 // 已有具体卒年/标记的不动。dryRun 只计数不落库。逐条留修改前版本快照。
-func applyMarkDeceased(db *sql.DB, targets []deceasedTarget, dryRun bool, uid int, uname, note string) (markResult, error) {
+func applyMarkDeceased(db *sql.DB, targets []deceasedTarget, dryRun bool, bid int64, uid int, uname, note string) (markResult, error) {
 	res := markResult{DryRun: dryRun}
-	targets = expandLinkedCounterparts(db, targets)
+	targets = filterDeceasedTargetsByBranch(db, expandLinkedCounterparts(db, targets), bid, &res)
 	var tx *sql.Tx
 	var err error
 	if !dryRun {
@@ -172,9 +243,15 @@ func (h *MemberHandler) MarkMemberDeceased(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "id 无效"})
 		return
 	}
-	if !checkMemberBranchAccess(c, h.DB, id) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "无权修改其他房支成员"})
+	bid, ok := deceasedScopeOr403(c, h.DB)
+	if !ok {
 		return
+	}
+	if bid > 0 {
+		if tbid, exists := deceasedTargetBranchID(h.DB, deceasedTarget{"member", id}); !exists || tbid != bid {
+			c.JSON(http.StatusForbidden, gin.H{"error": "无权修改其他房支成员"})
+			return
+		}
 	}
 	var exists int
 	if h.DB.QueryRow(`SELECT COUNT(*) FROM members WHERE id = ?`, id).Scan(&exists) != nil || exists == 0 {
@@ -182,7 +259,7 @@ func (h *MemberHandler) MarkMemberDeceased(c *gin.Context) {
 		return
 	}
 	uid, uname := currentUser(c)
-	res, err := applyMarkDeceased(h.DB, []deceasedTarget{{"member", id}}, false, uid, uname, "设为已故")
+	res, err := applyMarkDeceased(h.DB, []deceasedTarget{{"member", id}}, false, bid, uid, uname, "设为已故")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -244,16 +321,23 @@ func collectDeceasedAncestors(db *sql.DB, rootID int64) []deceasedTarget {
 	return targets
 }
 
-// MarkAncestorsDeceased POST /api/members/:id/mark-ancestors-deceased 此人先辈全部已故
+// MarkAncestorsDeceased POST /api/members/:id/mark-ancestors-deceased 此人先辈全部已故。
+// 房支理事：本人须在本房支，先辈中其他房支者不写入、计入 excluded 明示（dry-run 同口径）。
 func (h *MemberHandler) MarkAncestorsDeceased(c *gin.Context) {
 	id, ok := parseIDParam(c)
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "id 无效"})
 		return
 	}
-	if !checkMemberBranchAccess(c, h.DB, id) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "无权修改其他房支成员"})
+	bid, ok := deceasedScopeOr403(c, h.DB)
+	if !ok {
 		return
+	}
+	if bid > 0 {
+		if tbid, exists := deceasedTargetBranchID(h.DB, deceasedTarget{"member", id}); !exists || tbid != bid {
+			c.JSON(http.StatusForbidden, gin.H{"error": "无权修改其他房支成员"})
+			return
+		}
 	}
 	var exists int
 	if h.DB.QueryRow(`SELECT COUNT(*) FROM members WHERE id = ?`, id).Scan(&exists) != nil || exists == 0 {
@@ -265,7 +349,7 @@ func (h *MemberHandler) MarkAncestorsDeceased(c *gin.Context) {
 	}
 	_ = c.ShouldBindJSON(&body)
 	uid, uname := currentUser(c)
-	res, err := applyMarkDeceased(h.DB, collectDeceasedAncestors(h.DB, id), body.DryRun, uid, uname, "先辈全部设为已故")
+	res, err := applyMarkDeceased(h.DB, collectDeceasedAncestors(h.DB, id), body.DryRun, bid, uid, uname, "先辈全部设为已故")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -284,8 +368,20 @@ func (h *MemberHandler) MarkDeceasedBeforeGeneration(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "generation 须为 ≥2 的整数（N 世之前，不含 N 世）"})
 		return
 	}
+	// 房支理事仅本房支；解析不到房支直接 403（fail-closed），
+	// 不能把 elderBranchID 的 0 当「不限制」批量写全部房支。
+	bid, ok := deceasedScopeOr403(c, h.DB)
+	if !ok {
+		return
+	}
 	targets := []deceasedTarget{}
-	rows, err := h.DB.Query(`SELECT id FROM members WHERE generation >= 1 AND generation < ?`, body.Generation)
+	q := `SELECT id FROM members WHERE generation >= 1 AND generation < ?`
+	args := []interface{}{body.Generation}
+	if bid > 0 {
+		q += ` AND branch_id = ?`
+		args = append(args, bid)
+	}
+	rows, err := h.DB.Query(q, args...)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -297,7 +393,11 @@ func (h *MemberHandler) MarkDeceasedBeforeGeneration(c *gin.Context) {
 		}
 	}
 	rows.Close()
-	srows, err := h.DB.Query(`SELECT s.id FROM spouses s JOIN members m ON m.id = s.member_id WHERE m.generation >= 1 AND m.generation < ?`, body.Generation)
+	sq := `SELECT s.id FROM spouses s JOIN members m ON m.id = s.member_id WHERE m.generation >= 1 AND m.generation < ?`
+	if bid > 0 {
+		sq += ` AND m.branch_id = ?`
+	}
+	srows, err := h.DB.Query(sq, args...)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -310,7 +410,7 @@ func (h *MemberHandler) MarkDeceasedBeforeGeneration(c *gin.Context) {
 	}
 	srows.Close()
 	uid, uname := currentUser(c)
-	res, err := applyMarkDeceased(h.DB, targets, body.DryRun, uid, uname, "世代批量设为已故")
+	res, err := applyMarkDeceased(h.DB, targets, body.DryRun, bid, uid, uname, "世代批量设为已故")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -320,6 +420,7 @@ func (h *MemberHandler) MarkDeceasedBeforeGeneration(c *gin.Context) {
 		"updated": res.Updated, "skipped": res.Skipped,
 		"members_updated": res.MembersUpdated, "spouses_updated": res.SpousesUpdated,
 		"members_skipped": res.MembersSkipped, "spouses_skipped": res.SpousesSkipped,
+		"excluded": res.Excluded, "members_excluded": res.MembersExcluded, "spouses_excluded": res.SpousesExcluded,
 	})
 }
 
@@ -335,12 +436,18 @@ func (h *SpouseHandler) MarkSpouseDeceased(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "配偶不存在"})
 		return
 	}
-	if !checkMemberBranchAccess(c, h.DB, mid) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "无权修改其他房支成员的配偶"})
+	bid, ok := deceasedScopeOr403(c, h.DB)
+	if !ok {
 		return
 	}
+	if bid > 0 {
+		if tbid, exists := deceasedTargetBranchID(h.DB, deceasedTarget{"spouse", id}); !exists || tbid != bid {
+			c.JSON(http.StatusForbidden, gin.H{"error": "无权修改其他房支成员的配偶"})
+			return
+		}
+	}
 	uid, uname := currentUser(c)
-	res, err := applyMarkDeceased(h.DB, []deceasedTarget{{"spouse", id}}, false, uid, uname, "设为已故")
+	res, err := applyMarkDeceased(h.DB, []deceasedTarget{{"spouse", id}}, false, bid, uid, uname, "设为已故")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -351,9 +458,9 @@ func (h *SpouseHandler) MarkSpouseDeceased(c *gin.Context) {
 // applyUnmarkDeceased 撤销已故：只清标记型（death_era='已故' 且公历/农历/干支皆空），
 // 恢复在世；有具体去世日期或失考等其他标记的不动（计 skipped，前端提示去编辑里改）。
 // 一人两记录同步，事务，逐条留修改前版本快照。
-func applyUnmarkDeceased(db *sql.DB, targets []deceasedTarget, uid int, uname string) (markResult, error) {
+func applyUnmarkDeceased(db *sql.DB, targets []deceasedTarget, bid int64, uid int, uname string) (markResult, error) {
 	res := markResult{}
-	targets = expandLinkedCounterparts(db, targets)
+	targets = filterDeceasedTargetsByBranch(db, expandLinkedCounterparts(db, targets), bid, &res)
 	tx, err := db.Begin()
 	if err != nil {
 		return res, err
@@ -416,9 +523,15 @@ func (h *MemberHandler) UnmarkMemberDeceased(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "id 无效"})
 		return
 	}
-	if !checkMemberBranchAccess(c, h.DB, id) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "无权修改其他房支成员"})
+	bid, ok := deceasedScopeOr403(c, h.DB)
+	if !ok {
 		return
+	}
+	if bid > 0 {
+		if tbid, exists := deceasedTargetBranchID(h.DB, deceasedTarget{"member", id}); !exists || tbid != bid {
+			c.JSON(http.StatusForbidden, gin.H{"error": "无权修改其他房支成员"})
+			return
+		}
 	}
 	var exists int
 	if h.DB.QueryRow(`SELECT COUNT(*) FROM members WHERE id = ?`, id).Scan(&exists) != nil || exists == 0 {
@@ -426,7 +539,7 @@ func (h *MemberHandler) UnmarkMemberDeceased(c *gin.Context) {
 		return
 	}
 	uid, uname := currentUser(c)
-	res, err := applyUnmarkDeceased(h.DB, []deceasedTarget{{"member", id}}, uid, uname)
+	res, err := applyUnmarkDeceased(h.DB, []deceasedTarget{{"member", id}}, bid, uid, uname)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -446,12 +559,18 @@ func (h *SpouseHandler) UnmarkSpouseDeceased(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "配偶不存在"})
 		return
 	}
-	if !checkMemberBranchAccess(c, h.DB, mid) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "无权修改其他房支成员的配偶"})
+	bid, ok := deceasedScopeOr403(c, h.DB)
+	if !ok {
 		return
 	}
+	if bid > 0 {
+		if tbid, exists := deceasedTargetBranchID(h.DB, deceasedTarget{"spouse", id}); !exists || tbid != bid {
+			c.JSON(http.StatusForbidden, gin.H{"error": "无权修改其他房支成员的配偶"})
+			return
+		}
+	}
 	uid, uname := currentUser(c)
-	res, err := applyUnmarkDeceased(h.DB, []deceasedTarget{{"spouse", id}}, uid, uname)
+	res, err := applyUnmarkDeceased(h.DB, []deceasedTarget{{"spouse", id}}, bid, uid, uname)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

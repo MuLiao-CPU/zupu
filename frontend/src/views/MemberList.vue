@@ -744,10 +744,10 @@ async function markBeforeGeneration() {
   try {
     const { data: dry } = await api.post('/members/mark-deceased-before-generation', { generation: n, dry_run: true })
     await ElMessageBox.confirm(
-      `将把第 ${n} 世之前（世代数 < ${n}，不含第 ${n} 世）全部设为已故（卒年不详）：成员 ${dry.members_updated} 人、配偶 ${dry.spouses_updated} 人将被设置；已故跳过成员 ${dry.members_skipped} 人、配偶 ${dry.spouses_skipped} 人（已有卒年不覆盖）。确定执行？`,
+      `将把第 ${n} 世之前（世代数 < ${n}，不含第 ${n} 世）设为已故（卒年不详，房支理事仅处理本房支）：成员 ${dry.members_updated} 人、配偶 ${dry.spouses_updated} 人将被设置；已故跳过成员 ${dry.members_skipped} 人、配偶 ${dry.spouses_skipped} 人（已有卒年不覆盖）${dry.excluded ? `；其他房支对应记录 ${dry.excluded} 人不会设置` : ''}。确定执行？`,
       '批量设为已故', { type: 'warning', confirmButtonText: '确定执行' })
     const { data } = await api.post('/members/mark-deceased-before-generation', { generation: n, dry_run: false })
-    ElMessage.success(`已设置：成员 ${data.members_updated} 人、配偶 ${data.spouses_updated} 人；跳过 ${data.skipped} 人`)
+    ElMessage.success(`已设置：成员 ${data.members_updated} 人、配偶 ${data.spouses_updated} 人；跳过 ${data.skipped} 人${data.excluded ? `；其他房支未处理 ${data.excluded} 人` : ''}`)
     load()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message))

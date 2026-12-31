@@ -987,10 +987,10 @@ async function markAncestorsDeceased() {
   try {
     const { data: dry } = await api.post(`/members/${memberId}/mark-ancestors-deceased`, { dry_run: true })
     await ElMessageBox.confirm(
-      `将把「${member.name || ''}」的全部先辈（生父母、嗣/养父母，含配偶记录母亲，递归向上）设为已故（卒年不详）：成员 ${dry.members_updated} 人、配偶 ${dry.spouses_updated} 人将被设置；已故跳过 ${dry.skipped} 人（已有卒年不覆盖）。确定执行？`,
+      `将把「${member.name || ''}」的全部先辈（生父母、嗣/养父母，含配偶记录母亲，递归向上）设为已故（卒年不详）：成员 ${dry.members_updated} 人、配偶 ${dry.spouses_updated} 人将被设置；已故跳过 ${dry.skipped} 人（已有卒年不覆盖）${dry.excluded ? `；其他房支先辈 ${dry.excluded} 人无权处理、不会设置` : ''}。确定执行？`,
       '先辈全部已故', { type: 'warning', confirmButtonText: '确定执行' })
     const { data } = await api.post(`/members/${memberId}/mark-ancestors-deceased`, { dry_run: false })
-    ElMessage.success(`已设置先辈：成员 ${data.members_updated} 人、配偶 ${data.spouses_updated} 人；跳过 ${data.skipped} 人`)
+    ElMessage.success(`已设置先辈：成员 ${data.members_updated} 人、配偶 ${data.spouses_updated} 人；跳过 ${data.skipped} 人${data.excluded ? `；其他房支未处理 ${data.excluded} 人` : ''}`)
     load()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message))
