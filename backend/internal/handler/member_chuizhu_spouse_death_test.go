@@ -29,6 +29,29 @@ func TestChuiZhuSpouseTraditionalName(t *testing.T) {
 	}
 }
 
+// 配偶名稱开时本人姓名：given_name 为空、name 只记「王氏」须保持王氏，
+// 不能拿 surname 单字拼成「王」把氏丢掉；有 given_name 才拼全名。
+func TestChuiZhuSpousePersonalName(t *testing.T) {
+	cases := []struct {
+		name string
+		in   chuiZhuSpouse
+		want string
+	}{
+		{"given空只记王氏", chuiZhuSpouse{surname: "王", givenName: "", name: "王氏"}, "王氏"},
+		{"given为氏只记王氏", chuiZhuSpouse{surname: "王", givenName: "氏", name: "王氏"}, "王氏"},
+		{"有given拼全名", chuiZhuSpouse{surname: "王", givenName: "秀兰", name: "王氏"}, "王秀兰"},
+		{"name已是全名", chuiZhuSpouse{surname: "王", givenName: "秀兰", name: "王秀兰"}, "王秀兰"},
+		{"无姓全名", chuiZhuSpouse{name: "王秀兰"}, "王秀兰"},
+		{"只记氏", chuiZhuSpouse{name: "氏"}, "氏"},
+		{"空", chuiZhuSpouse{}, ""},
+	}
+	for _, c := range cases {
+		if got := chuiZhuSpousePersonalName(c.in); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 // 垂珠「显示卒年」关时用的无卒年文本：只生年，无卒年/寿数；葬地独立字段下发。
 func TestChuiZhuNoDeathText(t *testing.T) {
 	n := &chuiZhuNode{

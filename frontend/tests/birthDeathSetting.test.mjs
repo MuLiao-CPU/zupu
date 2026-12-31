@@ -89,6 +89,11 @@ test('配偶名稱开关：关=王氏，开=本人姓名（三种数据形状）
   assert.equal(spouseDisplayName({ name: '王秀兰' }, true), '王秀兰')
   assert.equal(spouseDisplayName({ name: '氏' }, false), '氏')
   assert.equal(spouseDisplayName(null, false), '')
+  // given_name 为空、name 只记「王氏」：开本人姓名也保持王氏，不掉成单字「王」
+  assert.equal(spouseDisplayName({ surname: '王', given_name: '', name: '王氏' }, true), '王氏')
+  assert.equal(spouseDisplayName({ surname: '王', given_name: '', name: '王氏' }, false), '王氏')
+  assert.equal(spouseDisplayName({ surname: '王', given_name: '氏', name: '王氏' }, true), '王氏')
+  assert.equal(spouseDisplayName({ surname: '王', given_name: '秀兰', name: '王氏' }, true), '王秀兰')
 })
 
 test('世系圖页数变化原地重排页码（不清空 sheets、不卸载子组件）', () => {

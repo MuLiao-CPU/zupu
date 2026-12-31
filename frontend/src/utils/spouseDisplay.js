@@ -26,9 +26,15 @@ export function spousePersonalName(sp) {
   const personal = clean(sp.personal_name)
   if (personal) return personal
   const name = clean(sp.name)
-  const full = clean(sp.surname) + clean(sp.given_name)
-  if (name.endsWith('氏') && full && full !== name && clean(sp.given_name) !== '氏') return full
-  return name || full
+  const surname = clean(sp.surname)
+  const given = clean(sp.given_name)
+  const full = surname + given
+  // given_name 为空（或只记「氏」）时本人名字未知：name=王氏 保持王氏，
+  // 不能拿 surname 单字拼成「王」把氏丢掉。
+  if (name.endsWith('氏') && given && given !== '氏' && full !== name) return full
+  if (name) return name
+  if (given && given !== '氏') return full
+  return surname ? surname + '氏' : full
 }
 
 export function spouseDisplayName(sp, showPersonalName, compoundSurnames) {

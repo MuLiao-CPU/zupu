@@ -3,7 +3,6 @@
     <!-- 工具栏（打印时隐藏） -->
     <div class="toolbar no-print">
       <span class="serif title">{{ isLand ? '横版牒记式' : '竖排牒记式' }}</span>
-      <el-tag v-if="hasAncestors" size="small" effect="plain" type="info">含直系祖先链（单线到始祖）</el-tag>
       <span class="lbl">修次</span>
       <el-select v-model="xiuci" size="small" class="no-print" style="width:130px" filterable allow-create default-first-option @change="saveXiuci">
         <el-option v-for="o in XIUCI_OPTS" :key="o" :label="o" :value="o" />

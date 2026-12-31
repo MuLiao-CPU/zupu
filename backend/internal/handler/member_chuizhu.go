@@ -935,20 +935,24 @@ func chuiZhuSpouseName(s chuiZhuSpouse) string {
 // 有 given_name 時拼成「王秀兰」；name 本身已是全名（如「公孙大娘」）→ 原樣返回。
 func chuiZhuSpousePersonalName(s chuiZhuSpouse) string {
 	name := strings.TrimSpace(s.name)
-	full := strings.TrimSpace(s.surname + s.givenName)
-	if strings.HasSuffix(name, "氏") && full != "" && full != name {
+	surname := strings.TrimSpace(s.surname)
+	given := strings.TrimSpace(s.givenName)
+	full := surname + given
+	// given_name 为空（或只记「氏」）时本人名字未知：name=王氏 保持王氏，
+	// 不能拿 surname 单字拼成「王」把氏丢掉。
+	if strings.HasSuffix(name, "氏") && given != "" && given != "氏" && full != name {
 		return full
 	}
 	if name != "" {
 		return name
 	}
-	if full != "" {
+	if given != "" && given != "氏" {
 		return full
 	}
-	if s.surname != "" {
-		return s.surname + "氏"
+	if surname != "" {
+		return surname + "氏"
 	}
-	return ""
+	return full
 }
 
 // 行傳配偶列關係字：配 / 繼配 / 側室
